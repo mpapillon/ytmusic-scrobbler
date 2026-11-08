@@ -37,7 +37,7 @@ class TmpCwdTestCase(unittest.TestCase):
 
 
 class TestMainSetLastSuccess(TmpCwdTestCase):
-    """main() with --set-last-success, ImprovedProcess stubbed out."""
+    """main() with --set-last-success, Scrobbler stubbed out."""
 
     def setUp(self):
         super().setUp()
@@ -50,7 +50,7 @@ class TestMainSetLastSuccess(TmpCwdTestCase):
         with (
             patch.object(app, "BROWSER_JSON_PATH", self.browser_path),
             patch.object(app, "YTMusic"),
-            patch.object(app, "ImprovedProcess", return_value=mock_process) as mock_cls,
+            patch.object(app, "Scrobbler", return_value=mock_process) as mock_cls,
             patch.object(sys, "argv", ["ytscrobbler", *extra_argv]),
         ):
             exit_code = app.main()
@@ -151,7 +151,7 @@ class TestExecuteAnchorOverride(TmpCwdTestCase):
 
     def new_process(self, anchor_override=None, dry_run=False):
         store = DataStore(Path(DATA_JSON_PATH))
-        return scrobbler.ImprovedProcess(
+        return scrobbler.Scrobbler(
             store,
             self.ytmusic,
             to_datetime=datetime.now(),

@@ -17,7 +17,7 @@ from ytscrobbler.scrobble_utils import (
     log_info,
     log_warning,
 )
-from ytscrobbler.scrobbler import ImprovedProcess
+from ytscrobbler.scrobbler import Scrobbler
 from ytscrobbler.store import DataStore
 
 
@@ -152,7 +152,7 @@ def main():
                 f"Could not load YouTube Music credentials from {BROWSER_JSON_PATH}: {e}. "
                 "Run this script with --login to refresh them."
             ) from e
-        process = ImprovedProcess(
+        process = Scrobbler(
             store,
             ytmusic,
             to_datetime,

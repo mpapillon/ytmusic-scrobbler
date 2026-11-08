@@ -1,4 +1,6 @@
 {
-  "reportUnusedCallResult": false,
-  "reportImplicitStringConcatenation": false
+  "typeCheckingMode": "standard",
+  "venvPath": ".",
+  "venv": ".venv",
+  "include": ["ytscrobbler", "tests"],
 }

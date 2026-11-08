@@ -32,7 +32,7 @@ from ytscrobbler.store import DataStore
 
 
 @final
-class ImprovedProcess:
+class Scrobbler:
     def __init__(
         self,
         store: DataStore,

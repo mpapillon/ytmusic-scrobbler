@@ -39,7 +39,7 @@ class TestGetSession(unittest.TestCase):
 
 class TestGetTokenPolling(unittest.TestCase):
     def setUp(self):
-        self.process = scrobbler.ImprovedProcess(Mock(), Mock(), datetime.now())
+        self.process = scrobbler.Scrobbler(Mock(), Mock(), datetime.now())
 
     @patch("ytscrobbler.scrobbler.dotenv.set_key")
     @patch("ytscrobbler.scrobbler.time.sleep")

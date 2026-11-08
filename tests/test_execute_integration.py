@@ -1,5 +1,5 @@
 """
-Integration tests for ImprovedProcess.execute(): the full flow through a temp
+Integration tests for Scrobbler.execute(): the full flow through a temp
 JSON DataStore, with network calls (YouTube Music history fetch, Last.fm
 scrobble) mocked out.
 """
@@ -77,7 +77,7 @@ class ExecuteIntegrationTestCase(unittest.TestCase):
 
     def new_process(self, dry_run=False, to_datetime=None):
         store = DataStore(Path(DATA_JSON_PATH))
-        return scrobbler.ImprovedProcess(
+        return scrobbler.Scrobbler(
             store,
             self.ytmusic,
             to_datetime=to_datetime or datetime.now(),
