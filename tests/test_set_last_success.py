@@ -19,7 +19,7 @@ os.environ.setdefault("LAST_FM_API", "dummy")
 os.environ.setdefault("LAST_FM_API_SECRET", "dummy")
 os.environ.setdefault("LASTFM_SESSION", "dummy")
 
-from ytscrobbler import DATA_JSON_PATH, scrobble_utils, scrobbler
+from ytscrobbler import DATA_JSON_PATH, scrobble_utils, scrobbler, ytmusic
 from ytscrobbler import __main__ as app
 from ytscrobbler.store import DataStore
 
@@ -39,17 +39,11 @@ class TmpCwdTestCase(unittest.TestCase):
 class TestMainSetLastSuccess(TmpCwdTestCase):
     """main() with --set-last-success, Scrobbler stubbed out."""
 
-    def setUp(self):
-        super().setUp()
-        self.browser_path = os.path.join(self.tmpdir.name, "browser.json")
-        open(self.browser_path, "w").close()
-
     def run_main(self, *extra_argv):
         mock_process = Mock()
         mock_process.execute.return_value = None
         with (
-            patch.object(app, "BROWSER_JSON_PATH", self.browser_path),
-            patch.object(app, "YTMusic"),
+            patch.object(ytmusic, "YTMusicClient"),
             patch.object(app, "Scrobbler", return_value=mock_process) as mock_cls,
             patch.object(sys, "argv", ["ytscrobbler", *extra_argv]),
         ):
@@ -138,6 +132,9 @@ class TestExecuteAnchorOverride(TmpCwdTestCase):
         self.ytmusic.get_history.side_effect = lambda: [
             dict(song) for song in self.history
         ]
+        open("browser.json", "w").close()
+        with patch.object(ytmusic.ytmusicapi, "YTMusic", return_value=self.ytmusic):
+            self.ytm_client = ytmusic.YTMusicClient("browser.json")
 
         def fake_scrobble_song(inner_self, song, session, timestamp):
             self.scrobbled.append((song.title, int(timestamp)))
@@ -153,7 +150,7 @@ class TestExecuteAnchorOverride(TmpCwdTestCase):
         store = DataStore(Path(DATA_JSON_PATH))
         return scrobbler.Scrobbler(
             store,
-            self.ytmusic,
+            self.ytm_client,
             to_datetime=datetime.now(),
             dry_run=dry_run,
             anchor_override=anchor_override,

@@ -1,12 +1,3 @@
-#!/usr/bin/env python3
-"""
-YouTube Music Last.fm Scrobbler
-- YouTube Music history via ytmusicapi (browser.json auth, see README)
-- Smart timestamp distribution (logarithmic, bounded to the real elapsed time since the last successful run)
-- Better position tracking and re-reproduction detection
-- Robust error handling and categorization
-"""
-
 import os
 import time
 import xml.etree.ElementTree as ET
@@ -14,11 +5,14 @@ from datetime import datetime
 from typing import final
 
 import dotenv
-from ytmusicapi import YTMusic
 
-from ytscrobbler import lastpy
-from ytscrobbler.errors import ConfigError, FailureType, LastFmError
-from ytscrobbler.models import Track
+from ytscrobbler import lastfm, ytmusic
+from ytscrobbler.errors import (
+    AuthError,
+    ConfigError,
+    FailureType,
+    LastFmError,
+)
 from ytscrobbler.scrobble_utils import (
     PositionTracker,
     SmartScrobbler,
@@ -36,12 +30,12 @@ class Scrobbler:
     def __init__(
         self,
         store: DataStore,
-        ytmusic: YTMusic,
+        ytm_client: ytmusic.YTMusicClient,
         to_datetime: datetime,
         dry_run: bool = False,
         anchor_override: int | None = None,
     ):
-        self.ytmusic = ytmusic
+        self._ytmusic = ytm_client
         self.to_datetime = to_datetime
         self.dry_run = dry_run
         self.anchor_override = anchor_override
@@ -63,7 +57,7 @@ class Scrobbler:
         self._store = store
 
     def get_token(self) -> str:
-        auth_token = lastpy.get_token()
+        auth_token = lastfm.get_token()
         auth_url = (
             f"https://www.last.fm/api/auth/?api_key={self.api_key}&token={auth_token}"
         )
@@ -79,7 +73,7 @@ class Scrobbler:
         )
 
         for _ in range(max_attempts):
-            xml_response = lastpy.get_session(auth_token)
+            xml_response = lastfm.get_session(auth_token)
             root = ET.fromstring(xml_response)
             if (
                 session_key := root.find("session/key")
@@ -104,23 +98,8 @@ class Scrobbler:
             f"Open {auth_url} and approve access, then rerun the script."
         )
 
-    def handle_authentication_error(self, error: Exception | None = None) -> None:
-        """Log an authentication failure with guidance for refreshing credentials"""
-        if error is not None:
-            log_error(f"YouTube Music authentication failed: {error}")
-        else:
-            log_error(
-                "YouTube Music authentication failed: the history request returned no data."
-            )
-        log_error("Your YouTube Music credentials appear to be expired or invalid.")
-        log_error(
-            "Run this script with --login and paste the request headers of a signed-in"
-        )
-        log_error("music.youtube.com 'browse' request when prompted.")
-
-    def execute(self) -> FailureType | None:
-        """Run the full fetch/filter/scrobble flow. Returns None on success, or the
-        FailureType that ended the run early."""
+    def execute(self) -> None:
+        """Run the full fetch/filter/scrobble flow. Raises ScrobblerError on failure."""
         if self.dry_run:
             log_info("Dry run mode: no songs will actually be scrobbled to Last.fm.\n")
 
@@ -139,31 +118,12 @@ class Scrobbler:
                 self.session = self.get_token()
             except Exception as e:
                 failure_type = self.scrobbler.categorize_error(e)
-                log_error(
-                    f"Failed to authenticate with Last.fm: {e} ({failure_type.value})"
-                )
-                return failure_type
+                raise LastFmError(
+                    f"Failed to authenticate with Last.fm: {e}",
+                ) from e
 
         log_info("Fetching YouTube Music history...")
-        try:
-            raw_history = self.ytmusic.get_history()
-        except Exception as error:
-            failure_type = self.scrobbler.categorize_error(error)
-
-            if failure_type == FailureType.AUTH:
-                self.handle_authentication_error(error)
-            else:
-                log_error(f"Failed to fetch history: {error} ({failure_type.value})")
-            return failure_type
-
-        if raw_history is None:
-            # Expired browser.json credentials: the endpoint answers with a
-            # sign-in page instead of history, so get_history() returns None
-            # without raising. Treat it as an auth failure.
-            self.handle_authentication_error()
-            return FailureType.AUTH
-
-        history = [Track(h) for h in raw_history]
+        history = self._ytmusic.get_history()
         log_info(f"Retrieved {len(history)} songs from history")
 
         today_tracks = [
@@ -175,7 +135,7 @@ class Scrobbler:
 
         if len(today_tracks) == 0:
             log_info("Nothing to scrobble.")
-            return None
+            return
 
         print()
 
@@ -321,5 +281,4 @@ class Scrobbler:
             )
 
         if had_fatal_error:
-            return FailureType.AUTH
-        return None
+            raise AuthError("Scrobbling aborted after an authentication error.")

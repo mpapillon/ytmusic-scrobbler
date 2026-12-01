@@ -1,16 +1,11 @@
-# Last.fm Syncing Tool
-# Lean, fast, and functional
 import hashlib
 import os
 import time
 import xml.etree.ElementTree as ET
 
 import requests
-from dotenv import find_dotenv, load_dotenv
 
 from ytscrobbler.errors import LastFmError
-
-load_dotenv(find_dotenv(usecwd=True))
 
 api_head = "https://ws.audioscrobbler.com/2.0/"
 secret = os.environ["LAST_FM_API_SECRET"]

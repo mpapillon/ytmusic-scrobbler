@@ -1,4 +1,4 @@
-"""Unit tests for update_browser_json(): the interactive browser.json refresh flow.
+"""Unit tests for ytmusic.refresh_auth(): the interactive browser.json refresh flow.
 
 ytmusicapi.setup is patched with a writer that mimics ytmusicapi.setup's
 file output, so the SAPISIDHASH validation step is exercised for real.
@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ytmusicapi.exceptions import YTMusicUserError
 
 from ytscrobbler import __main__ as app
+from ytscrobbler import ytmusic
 from ytscrobbler.errors import ConfigError
 
 VALID_HEADERS = {
@@ -38,15 +39,15 @@ def setup_writer(*header_sets):
     return write
 
 
-class TestUpdateBrowserJson(unittest.TestCase):
+class TestRefreshAuth(unittest.TestCase):
     def setUp(self):
         tmpdir = tempfile.TemporaryDirectory()
         self.addCleanup(tmpdir.cleanup)
         self.path = os.path.join(tmpdir.name, "browser.json")
 
     def run_update(self, side_effect):
-        with patch.object(app.ytmusicapi, "setup", side_effect=side_effect):
-            app._update_browser_json(self.path)
+        with patch.object(ytmusic.ytmusicapi, "setup", side_effect=side_effect):
+            ytmusic.refresh_auth(self.path)
 
     def test_valid_headers_are_saved(self):
         self.run_update(setup_writer(VALID_HEADERS))
@@ -58,12 +59,12 @@ class TestUpdateBrowserJson(unittest.TestCase):
         it must be treated as a failed attempt, not a successful update."""
         with (
             patch.object(
-                app.ytmusicapi, "setup", side_effect=setup_writer(NO_AUTH_HEADERS)
+                ytmusic.ytmusicapi, "setup", side_effect=setup_writer(NO_AUTH_HEADERS)
             ) as mock_setup,
             self.assertRaises(ConfigError),
         ):
-            app._update_browser_json(self.path)
-        self.assertEqual(mock_setup.call_count, app.MAX_BROWSER_SETUP_ATTEMPTS)
+            ytmusic.refresh_auth(self.path)
+        self.assertEqual(mock_setup.call_count, ytmusic.MAX_BROWSER_SETUP_ATTEMPTS)
 
     def test_bad_paste_then_valid_paste_succeeds(self):
         self.run_update(setup_writer(NO_AUTH_HEADERS, VALID_HEADERS))
@@ -92,17 +93,17 @@ class TestUpdateBrowserJson(unittest.TestCase):
         """--login must exit after updating, never reaching the scrobble flow."""
         with (
             patch.object(
-                app.ytmusicapi, "setup", side_effect=setup_writer(VALID_HEADERS)
+                ytmusic.ytmusicapi, "setup", side_effect=setup_writer(VALID_HEADERS)
             ),
-            patch.object(app, "BROWSER_JSON_PATH", self.path),
+            patch.object(ytmusic, "BROWSER_JSON_PATH", self.path),
             patch.object(sys, "argv", ["ytscrobbler", "--login"]),
-            patch.object(app, "YTMusic") as mock_ytmusic,
+            patch.object(ytmusic, "YTMusicClient") as mock_client,
             patch.object(app, "DataStore") as mock_store,
         ):
             exit_code = app.main()
 
         self.assertEqual(exit_code, 0)
-        mock_ytmusic.assert_not_called()
+        mock_client.assert_not_called()
         mock_store.assert_not_called()
 
 
@@ -121,7 +122,7 @@ class TestMainCredentialLoading(unittest.TestCase):
 
     def run_main(self):
         with (
-            patch.object(app, "BROWSER_JSON_PATH", self.path),
+            patch.object(ytmusic, "BROWSER_JSON_PATH", self.path),
             patch.object(sys, "argv", ["ytscrobbler"]),
         ):
             return app.main()

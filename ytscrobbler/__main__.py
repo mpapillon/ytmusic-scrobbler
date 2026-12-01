@@ -1,16 +1,18 @@
 import argparse
-import json
-import os
 import sys
 from datetime import datetime
 from pathlib import Path
 
-import ytmusicapi
-from ytmusicapi import YTMusic
-from ytmusicapi.exceptions import YTMusicUserError
-
-from ytscrobbler import BROWSER_JSON_PATH, DATA_JSON_PATH, MAX_BROWSER_SETUP_ATTEMPTS
-from ytscrobbler.errors import ConfigError
+from ytscrobbler import (
+    DATA_JSON_PATH,
+    ytmusic,
+)
+from ytscrobbler.errors import (
+    ConfigError,
+    FailureType,
+    ScrobblerError,
+    YTMusicAuthError,
+)
 from ytscrobbler.scrobble_utils import (
     format_ts,
     log_error,
@@ -32,46 +34,7 @@ def _parse_local_iso(value: str) -> datetime:
     return parsed
 
 
-def _check_browser_json(filepath: str) -> None:
-    with open(filepath, encoding="utf-8") as f:
-        headers = json.load(f)
-    if "SAPISIDHASH" not in headers.get("authorization", ""):
-        raise YTMusicUserError(
-            "browser.json has no valid 'authorization' header (SAPISIDHASH). "
-            "Copy the request headers of a 'browse' request while signed in, "
-            "making sure they include 'authorization'."
-        )
-
-
-def _update_browser_json(filepath: str | None = None) -> None:
-    if filepath is None:
-        filepath = BROWSER_JSON_PATH
-    log_info("Refresh YouTube Music credentials. To copy the request headers:")
-    log_info("1. Go to https://music.youtube.com and sign in")
-    log_info("2. Open Developer Tools (F12) -> Network tab, refresh the page")
-    log_info("3. Select any 'browse' request to music.youtube.com")
-    log_info("4. In 'Request Headers', select all and copy (must include 'cookie',")
-    log_info("   'authorization' and 'x-goog-authuser')\n")
-
-    for attempt in range(1, MAX_BROWSER_SETUP_ATTEMPTS + 1):
-        try:
-            ytmusicapi.setup(filepath=filepath)
-            _check_browser_json(filepath)
-        except (OSError, ValueError, YTMusicUserError) as e:
-            remaining = MAX_BROWSER_SETUP_ATTEMPTS - attempt
-            log_error(str(e))
-            if remaining <= 0:
-                raise ConfigError(
-                    f"Could not update {filepath} after {MAX_BROWSER_SETUP_ATTEMPTS} attempts"
-                )
-            log_error(f"{remaining} attempt(s) left.")
-            continue
-
-        log_info(f"YouTube Music credentials saved to {filepath}")
-        return
-
-
-def main():
+def main() -> int:
     """Main entry point"""
     parser = argparse.ArgumentParser(
         description="Standalone YouTube Music Last.fm Scrobbler"
@@ -101,7 +64,7 @@ def main():
 
     if args.login:
         try:
-            _update_browser_json()
+            ytmusic.refresh_auth()
         except ConfigError as e:
             log_error(str(e))
             return 78
@@ -140,38 +103,28 @@ def main():
                     f"last_success_at manually set: {format_ts(old)} -> {format_ts(anchor_override)}"
                 )
 
-        if not os.path.isfile(BROWSER_JSON_PATH):
-            raise ConfigError(
-                f"YouTube Music credentials not found: {BROWSER_JSON_PATH} does not exist. "
-                "Run this script with --login to create it."
-            )
-        try:
-            ytmusic = YTMusic(BROWSER_JSON_PATH)
-        except (OSError, ValueError, YTMusicUserError) as e:
-            raise ConfigError(
-                f"Could not load YouTube Music credentials from {BROWSER_JSON_PATH}: {e}. "
-                "Run this script with --login to refresh them."
-            ) from e
+        ytm_client = ytmusic.YTMusicClient()
         process = Scrobbler(
             store,
-            ytmusic,
+            ytm_client,
             to_datetime,
             dry_run=args.dry_run,
             anchor_override=anchor_override,
         )
-        failure = process.execute()
-        if failure is None:
-            return 0
-        return failure.exit_code
-    except ConfigError as e:
+        process.execute()
+        return 0
+    except YTMusicAuthError as e:
+        ytmusic.handle_authentication_error(e)
+        return e.failure_type.exit_code
+    except ScrobblerError as e:
         log_error(str(e))
-        return 78
+        return e.failure_type.exit_code
     except KeyboardInterrupt:
         log_warning("Interrupted by user")
         return 130
     except Exception as e:
         log_error(f"Unexpected error: {e}")
-        return 70
+        return FailureType.UNKNOWN.exit_code
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@ class FailureType(Enum):
     NETWORK = ("NETWORK", 75)  # EX_TEMPFAIL
     TEMPORARY = ("TEMPORARY", 75)  # EX_TEMPFAIL
     LASTFM = ("LASTFM", 75)  # EX_TEMPFAIL
+    CONFIG = ("CONFIG", 78)  # EX_CONFIG
     UNKNOWN = ("UNKNOWN", 70)  # EX_SOFTWARE
 
 
@@ -29,14 +30,18 @@ class ScrobblerError(Exception):
             self.retriable = retriable
 
 
-class YouTubeAuthError(ScrobblerError):
-    """YouTube Music credentials are missing, expired, or invalid."""
+class AuthError(ScrobblerError):
+    """Credentials are missing, expired, or invalid."""
 
     failure_type: FailureType = FailureType.AUTH
     retriable: bool = False
 
 
-class YouTubeFetchError(ScrobblerError):
+class YTMusicAuthError(AuthError):
+    """YouTube Music credentials are missing, expired, or invalid."""
+
+
+class YTMusicFetchError(ScrobblerError):
     """Failed to fetch or parse the YouTube Music history page."""
 
     failure_type: FailureType = FailureType.NETWORK
@@ -51,4 +56,4 @@ class LastFmError(ScrobblerError):
 class ConfigError(ScrobblerError):
     """Missing or invalid configuration (env vars, cookie, etc.)."""
 
-    failure_type: FailureType = FailureType.UNKNOWN
+    failure_type: FailureType = FailureType.CONFIG

@@ -19,8 +19,8 @@ os.environ.setdefault("LAST_FM_API", "dummy")
 os.environ.setdefault("LAST_FM_API_SECRET", "dummy")
 os.environ.setdefault("LASTFM_SESSION", "dummy")
 
-from ytscrobbler import DATA_JSON_PATH, scrobble_utils, scrobbler
-from ytscrobbler.errors import FailureType
+from ytscrobbler import DATA_JSON_PATH, scrobble_utils, scrobbler, ytmusic
+from ytscrobbler.errors import YTMusicAuthError
 from ytscrobbler.store import DataStore
 
 
@@ -60,6 +60,9 @@ class ExecuteIntegrationTestCase(unittest.TestCase):
         self.ytmusic.get_history.side_effect = lambda: [
             dict(song) for song in self.history
         ]
+        open("browser.json", "w").close()
+        with patch.object(ytmusic.ytmusicapi, "YTMusic", return_value=self.ytmusic):
+            self.ytm_client = ytmusic.YTMusicClient("browser.json")
 
         def fake_scrobble_song(inner_self, song, session, timestamp):
             self.scrobbled.append((song.title, timestamp))
@@ -79,7 +82,7 @@ class ExecuteIntegrationTestCase(unittest.TestCase):
         store = DataStore(Path(DATA_JSON_PATH))
         return scrobbler.Scrobbler(
             store,
-            self.ytmusic,
+            self.ytm_client,
             to_datetime=to_datetime or datetime.now(),
             dry_run=dry_run,
         )
@@ -263,9 +266,9 @@ class ExecuteIntegrationTestCase(unittest.TestCase):
         self.ytmusic.get_history.return_value = None
         process = self.new_process()
 
-        failure = process.execute()
+        with self.assertRaises(YTMusicAuthError):
+            process.execute()
 
-        self.assertEqual(failure, FailureType.AUTH)
         self.assertEqual(self.scrobbled, [])
         self.assertIsNone(process._store.last_success_at)
 

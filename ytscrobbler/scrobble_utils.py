@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime
 from typing import final
 
-from ytscrobbler import lastpy
+from ytscrobbler import lastfm
 from ytscrobbler.errors import FailureType, ScrobblerError
 from ytscrobbler.models import Scrobble, SongToScrobble, Track
 
@@ -96,75 +96,71 @@ class ScrobbleTimestampCalculator:
         return str(int(window_end - offset))
 
 
-class ErrorCategorizer:
-    """Categorize different types of errors for smart handling"""
+def categorize_error(error: Exception) -> FailureType:
+    """Categorize error type.
 
-    @staticmethod
-    def categorize_error(error: Exception) -> FailureType:
-        """Categorize error type.
+    Typed `ScrobblerError` subclasses hold their category directly. Anything
+    else (requests, xml parsing, etc.) is guessed from the message string as
+    a fallback.
+    """
+    if isinstance(error, ScrobblerError):
+        return error.failure_type
 
-        Typed `ScrobblerError` subclasses hold their category directly. Anything
-        else (requests, xml parsing, etc.) is guessed from the message string as
-        a fallback.
-        """
-        if isinstance(error, ScrobblerError):
-            return error.failure_type
+    error_message = str(error)
 
-        error_message = str(error)
+    # Authentication errors
+    if any(
+        keyword in error_message
+        for keyword in [
+            "401",
+            "UNAUTHENTICATED",
+            "authentication credential",
+            "Headers.append",
+            "invalid header value",
+            "__Secure-3PAPISID",
+        ]
+    ):
+        return FailureType.AUTH
 
-        # Authentication errors
-        if any(
-            keyword in error_message
-            for keyword in [
-                "401",
-                "UNAUTHENTICATED",
-                "authentication credential",
-                "Headers.append",
-                "invalid header value",
-                "__Secure-3PAPISID",
-            ]
-        ):
-            return FailureType.AUTH
+    # Temporary service errors (503, 502, 429, rate limits)
+    if any(
+        keyword in error_message
+        for keyword in [
+            "503",
+            "Service Unavailable",
+            "502",
+            "Bad Gateway",
+            "429",
+            "Too Many Requests",
+            "rate limit",
+            "temporarily unavailable",
+            "try again later",
+        ]
+    ):
+        return FailureType.TEMPORARY
 
-        # Temporary service errors (503, 502, 429, rate limits)
-        if any(
-            keyword in error_message
-            for keyword in [
-                "503",
-                "Service Unavailable",
-                "502",
-                "Bad Gateway",
-                "429",
-                "Too Many Requests",
-                "rate limit",
-                "temporarily unavailable",
-                "try again later",
-            ]
-        ):
-            return FailureType.TEMPORARY
+    # Network/YouTube Music errors
+    if any(
+        keyword in error_message
+        for keyword in [
+            "Failed to fetch",
+            "network",
+            "timeout",
+            "ECONNRESET",
+            "ENOTFOUND",
+            "ConnectionError",
+        ]
+    ):
+        return FailureType.NETWORK
 
-        # Network/YouTube Music errors
-        if any(
-            keyword in error_message
-            for keyword in [
-                "Failed to fetch",
-                "network",
-                "timeout",
-                "ECONNRESET",
-                "ENOTFOUND",
-                "ConnectionError",
-            ]
-        ):
-            return FailureType.NETWORK
+    # Last.fm specific errors
+    if any(
+        keyword in error_message
+        for keyword in ["audioscrobbler", "last.fm", "scrobble"]
+    ):
+        return FailureType.LASTFM
 
-        # Last.fm specific errors
-        if any(
-            keyword in error_message
-            for keyword in ["audioscrobbler", "last.fm", "scrobble"]
-        ):
-            return FailureType.LASTFM
-
-        return FailureType.UNKNOWN
+    return FailureType.UNKNOWN
 
 
 @final
@@ -175,7 +171,6 @@ class SmartScrobbler:
         self.last_fm_api_key = last_fm_api_key
         self.last_fm_api_secret = last_fm_api_secret
         self.timestamp_calculator = ScrobbleTimestampCalculator()
-        self.error_categorizer = ErrorCategorizer()
 
     def _sanitize_string(self, s: str) -> str:
         """Sanitize string for Last.fm API"""
@@ -227,8 +222,8 @@ class SmartScrobbler:
             "sk": last_fm_session_key,
         }
 
-        # Use lastpy for scrobbling (assuming it's available)
-        xml_response = lastpy.scrobble(
+        # Use lastfm for scrobbling (assuming it's available)
+        xml_response = lastfm.scrobble(
             params["track"],
             params["artist"],
             params["album"],
@@ -288,7 +283,7 @@ class SmartScrobbler:
 
     def categorize_error(self, error: Exception) -> FailureType:
         """Categorize an error for smart handling"""
-        return self.error_categorizer.categorize_error(error)
+        return categorize_error(error)
 
 
 class PositionTracker:
