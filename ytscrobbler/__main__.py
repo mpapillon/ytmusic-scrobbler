@@ -1,17 +1,18 @@
 import argparse
+import os
 import sys
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
 from typing import Literal
 
 from ytscrobbler import (
-    DATA_JSON_PATH,
+    lastfm,
     ytmusic,
 )
 from ytscrobbler.errors import (
     ConfigError,
     FailureType,
+    LastFmError,
     ScrobblerError,
     YTMusicAuthError,
 )
@@ -56,8 +57,10 @@ def _auth(target: AuthTarget) -> int:
         if target == "ytmusic":
             ytmusic.refresh_auth()
         elif target == "lastfm":
-            raise NotImplementedError("Last.fm authentication is not implemented yet")
-    except ConfigError as e:
+            store = DataStore.default()
+            store.lastfm_session = lastfm.authenticate(lastfm.client_from_env())
+            store.save()
+    except (ConfigError, LastFmError) as e:
         log_error(str(e))
         return e.failure_type.exit_code
     except KeyboardInterrupt:
@@ -129,7 +132,7 @@ def main() -> int:
             until = args.until
             log_info(f"Scrobbling to time: {until}")
 
-        store = DataStore(Path(DATA_JSON_PATH))
+        store = DataStore.default()
 
         anchor_override: int | None = None
         if args.since:
@@ -151,9 +154,13 @@ def main() -> int:
                 )
 
         ytm_client = ytmusic.YTMusicClient()
+        lastfm_client = lastfm.client_from_env(
+            os.environ.get("LASTFM_SESSION") or store.lastfm_session
+        )
         process = Scrobbler(
             store,
             ytm_client,
+            lastfm_client,
             until,
             dry_run=args.dry_run,
             anchor_override=anchor_override,

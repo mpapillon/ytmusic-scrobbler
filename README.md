@@ -20,20 +20,31 @@ The YouTube Music Last.fm Scrobbler is a Python application that fetches your Yo
    LAST_FM_API_SECRET=your_lastfm_api_secret
    ```
 
+### Authenticate
+
+Before the first run, authenticate both services once:
+
+1. **YouTube Music**, with the interactive login flow (see below for the headers to paste):
+   ```bash
+   python -m ytscrobbler auth ytmusic
+   ```
+2. **Last.fm**:
+   ```bash
+   python -m ytscrobbler auth lastfm
+   ```
+   The command prints an authorization URL. Open it, approve access, and the
+   command picks it up within a few seconds (it waits up to 5 minutes). The
+   session key is saved to `data.json`.
+
 ### Run
 
 ```bash
 python -m ytscrobbler
 ```
 
-On first run you need to:
-1. **Create your YouTube Music credentials** once, with the interactive login flow:
-   ```bash
-   python -m ytscrobbler --login
-   ```
-2. **Authenticate with Last.fm** - on the next run, the script opens your browser once and saves `LASTFM_SESSION` to `.env`
+See [Usage](#-usage) for all options.
 
-**To get your YouTube Music request headers** (pasted when `--login` prompts you):
+**To get your YouTube Music request headers** (pasted when `auth ytmusic` prompts you):
 1. Open a **private/incognito window**, go to [https://music.youtube.com](https://music.youtube.com) and sign in there
 2. Open Developer Tools (F12) > Network tab
 3. Refresh the page and select any `browse` request to `music.youtube.com`
@@ -56,10 +67,11 @@ podman build -t ytmusic-scrobbler .
 # Docker: docker build -t ytmusic-scrobbler .
 ```
 
-Create your YouTube Music credentials **on the host** first, so `browser.json` exists before mounting it (see Quick Start):
+Authenticate **on the host** first, so `browser.json` and `data.json` exist before mounting them (see Quick Start):
 
 ```bash
-python -m ytscrobbler --login
+python -m ytscrobbler auth ytmusic
+python -m ytscrobbler auth lastfm
 ```
 
 Always pass your timezone with `TZ` (e.g. `-e TZ=Europe/Paris`). Without it the
@@ -106,6 +118,29 @@ podman run --rm \
   ytmusic-scrobbler
 ```
 
+## 💻 Usage
+
+```text
+python -m ytscrobbler [--dry-run] [--since <ISO 8601>] [--until <ISO 8601>]
+python -m ytscrobbler auth {ytmusic,lastfm}
+```
+
+| Command / option     | Description |
+|----------------------|-------------|
+| `auth ytmusic`       | Create or refresh YouTube Music credentials (`browser.json`) |
+| `auth lastfm`        | Authorize the app on Last.fm and save the session key to `data.json` |
+| `--dry-run`          | Fetch and process history without scrobbling or writing `data.json` |
+| `--since <datetime>` | Start from this local date/time instead of the last successful run (manual catch-up). Saved as the new last success time unless `--dry-run`. Must not be in the future |
+| `--until <datetime>` | Stop at this local date/time instead of now. Must not be in the future nor before `--since` |
+
+Dates are ISO 8601 in local time, date only or date and time (`2026-12-02`,
+`2026-12-02T14:30`). A timezone suffix, if any, is ignored.
+
+```bash
+# Preview a catch-up run since 9am today
+python -m ytscrobbler --dry-run --since 2026-12-02T09:00
+```
+
 ## ✨ Features
 
 - **ytmusicapi-based fetching** - History comes from `ytmusicapi.get_history()` (the same API the web player uses), so no fragile HTML parsing
@@ -116,7 +151,7 @@ podman run --rm \
 
 **⚠️ Considerations:**
 - Credentials are Google session cookies, valid only while your browser session lives
-- Periodically refresh them with `python -m ytscrobbler --login` (the script tells you when they've expired)
+- Periodically refresh them with `python -m ytscrobbler auth ytmusic` (the script tells you when they've expired)
 - Note: ytmusicapi's long-lived OAuth flow is currently broken upstream ([sigma67/ytmusicapi#813](https://github.com/sigma67/ytmusicapi/issues/813)), hence browser-header auth for now
 
 ## 📝 How It Works
@@ -136,27 +171,33 @@ podman run --rm \
 LAST_FM_API=your_lastfm_api_key
 LAST_FM_API_SECRET=your_lastfm_api_secret
 
-# Added automatically after first run
-LASTFM_SESSION=your_session_token
+# Optional: overrides the session key saved in data.json by `auth lastfm`
+LASTFM_SESSION=your_session_key
 ```
 
 ### Files Used
-| File            | Description                                        |
-|-----------------|----------------------------------------------------|
-| `.env`          | API keys and tokens                                |
-| `browser.json`  | YouTube Music credentials (created by `--login`, keep private) |
-| `data.json`     | Scrobble history and run state                       |
+| File            | Description |
+|-----------------|-------------|
+| `.env`          | Last.fm API key and secret |
+| `browser.json`  | YouTube Music credentials (created by `auth ytmusic`, keep private) |
+| `data.json`     | Scrobble history, run state and Last.fm session key (written by `auth lastfm`, keep private) |
 
 ## 🐛 Troubleshooting
 
+**❌ "Missing LAST_FM_API or LAST_FM_API_SECRET environment variables"**
+- Fill both values in `.env` (see Quick Start)
+
+**❌ "Last.fm is not authenticated. Run `auth lastfm` first."**
+- Run `python -m ytscrobbler auth lastfm`. Needed once, or again if `data.json` was deleted
+
 **❌ "YouTube Music credentials not found: browser.json does not exist"**
-- Run `python -m ytscrobbler --login` to create it (see Quick Start)
+- Run `python -m ytscrobbler auth ytmusic` to create it (see Quick Start)
 
 **❌ "The following entries are missing in your headers: cookie, x-goog-authuser"**
 - You copied headers from the wrong request - pick a `browse` request while signed in
 
 **❌ "authentication failed" / history request returned no data**
-- Your `browser.json` credentials have expired - refresh them with `--login`
+- Your `browser.json` credentials have expired - refresh them with `auth ytmusic`
 - Sessions typically last days to weeks while you stay logged in in the browser
 
 ## ⏰ Automation

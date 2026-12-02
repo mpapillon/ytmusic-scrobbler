@@ -1,25 +1,20 @@
-import os
-import time
-import xml.etree.ElementTree as ET
 from datetime import datetime
 from typing import final
-
-import dotenv
 
 from ytscrobbler import lastfm, ytmusic
 from ytscrobbler.errors import (
     AuthError,
-    ConfigError,
     FailureType,
-    LastFmError,
 )
 from ytscrobbler.scrobble_utils import (
     PositionTracker,
-    SmartScrobbler,
+    ScrobbleTimestampCalculator,
+    categorize_error,
     compute_scrobble_window,
     format_ts,
     log_error,
     log_info,
+    log_warning,
     start_of_day,
 )
 from ytscrobbler.store import DataStore
@@ -31,72 +26,19 @@ class Scrobbler:
         self,
         store: DataStore,
         ytm_client: ytmusic.YTMusicClient,
+        lastfm_client: lastfm.LastFmClient,
         to_datetime: datetime,
         dry_run: bool = False,
         anchor_override: int | None = None,
     ):
         self._ytmusic = ytm_client
+        self._lastfm = lastfm_client
         self.to_datetime = to_datetime
         self.dry_run = dry_run
         self.anchor_override = anchor_override
-        self.api_key = os.environ.get("LAST_FM_API")
-        self.api_secret = os.environ.get("LAST_FM_API_SECRET")
-        if not self.api_key or not self.api_secret:
-            raise ConfigError(
-                "Missing LAST_FM_API or LAST_FM_API_SECRET environment variables"
-            )
 
-        try:
-            self.session = os.environ["LASTFM_SESSION"]
-        except KeyError:
-            self.session = None
-
-        # Initialize smart scrobbler
-        self.scrobbler = SmartScrobbler(self.api_key, self.api_secret)
         self.position_tracker = PositionTracker()
         self._store = store
-
-    def get_token(self) -> str:
-        auth_token = lastfm.get_token()
-        auth_url = (
-            f"https://www.last.fm/api/auth/?api_key={self.api_key}&token={auth_token}"
-        )
-
-        poll_interval_seconds = 5
-        timeout_minutes = 5
-        max_attempts = timeout_minutes * 60 // poll_interval_seconds
-
-        print(
-            "\nLast.fm authorization required. Open this URL and approve access:\n"
-            f"\n    {auth_url}\n\n"
-            f"Waiting up to {timeout_minutes} minutes for approval...\n"
-        )
-
-        for _ in range(max_attempts):
-            xml_response = lastfm.get_session(auth_token)
-            root = ET.fromstring(xml_response)
-            if (
-                session_key := root.find("session/key")
-            ) is not None and session_key.text:
-                dotenv.set_key(".env", "LASTFM_SESSION", session_key.text)
-                log_info("Last.fm authorization successful.")
-                return session_key.text
-
-            error = root.find("error")
-            if error is not None and error.attrib.get("code") == "14":
-                # 14 : This token has not been authorized
-                time.sleep(poll_interval_seconds)
-                continue
-
-            message = (
-                error.text.strip() if error is not None and error.text else xml_response
-            )
-            raise LastFmError(f"Last.fm rejected the authorization token: {message}")
-
-        raise LastFmError(
-            f"Timed out after {timeout_minutes} minutes waiting for Last.fm authorization. "
-            f"Open {auth_url} and approve access, then rerun the script."
-        )
 
     def execute(self) -> None:
         """Run the full fetch/filter/scrobble flow. Raises ScrobblerError on failure."""
@@ -113,14 +55,8 @@ class Scrobbler:
                 f"[DRY RUN] Using last_success_at override: {format_ts(self.anchor_override)}"
             )
 
-        if not self.session:
-            try:
-                self.session = self.get_token()
-            except Exception as e:
-                failure_type = self.scrobbler.categorize_error(e)
-                raise LastFmError(
-                    f"Failed to authenticate with Last.fm: {e}",
-                ) from e
+        if not self._lastfm.is_authenticated:
+            raise AuthError("Last.fm is not authenticated. Run `auth lastfm` first.")
 
         log_info("Fetching YouTube Music history...")
         history = self._ytmusic.get_history()
@@ -231,19 +167,31 @@ class Scrobbler:
                     self._store.insert_scrobble(song, position, position)
 
                 if should_scrobble:
-                    timestamp = self.scrobbler.calculate_timestamp(
-                        scrobble_position,
-                        total_to_scrobble,
-                        window_start,
-                        window_end,
+                    timestamp = (
+                        ScrobbleTimestampCalculator.calculate_scrobble_timestamp(
+                            scrobble_position,
+                            total_to_scrobble,
+                            window_start,
+                            window_end,
+                        )
                     )
                     action = "NEW" if reason == "new_song" else "RE-SCROBBLE"
 
-                    success = self.scrobbler.scrobble_song(
-                        song, self.session, timestamp
-                    )
+                    result = self._lastfm.scrobble(song, timestamp)
 
-                    if success:
+                    if result.is_corrected:
+                        log_warning(
+                            f'Last.fm corrected "{song.title}" by {song.artist} -> '
+                            f'"{result.corrected_track or song.title}" by '
+                            f'"{result.corrected_artist or song.artist}"'
+                        )
+                    if result.ignored_message:
+                        log_warning(
+                            f'Last.fm ignored "{song.title}" by {song.artist}: '
+                            f"{result.ignored_message}"
+                        )
+
+                    if result.accepted:
                         songs_scrobbled += 1
                         log_info(f'{action}: "{song.title}" by {song.artist}')
                         scrobble_position += 1
@@ -255,7 +203,7 @@ class Scrobbler:
                 self._store.save()
 
             except Exception as error:
-                failure_type = self.scrobbler.categorize_error(error)
+                failure_type = categorize_error(error)
                 log_error(
                     f'Failed to process "{song.title}" by {song.artist}: {error} ({failure_type.value})'
                 )

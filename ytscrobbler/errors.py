@@ -52,6 +52,16 @@ class LastFmError(ScrobblerError):
 
     failure_type: FailureType = FailureType.LASTFM
 
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        code: str | None = None,
+        retriable: bool | None = None,
+    ):
+        super().__init__(message, retriable=retriable)
+        self.code = code
+
 
 class ConfigError(ScrobblerError):
     """Missing or invalid configuration (env vars, cookie, etc.)."""

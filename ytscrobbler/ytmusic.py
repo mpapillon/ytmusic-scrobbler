@@ -17,7 +17,7 @@ from ytscrobbler.scrobble_utils import categorize_error, log_error, log_info
 BROWSER_JSON_PATH = "browser.json"
 MAX_BROWSER_SETUP_ATTEMPTS = 3
 
-_AUTH_ARG = "--login"
+_AUTH_ARG = "'auth ytmusic'"
 
 
 def _check_browser_json(filepath: str) -> None:

@@ -5,6 +5,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, final
 
+from ytscrobbler import DATA_JSON_PATH
 from ytscrobbler.models import Scrobble, Track
 
 
@@ -12,6 +13,10 @@ from ytscrobbler.models import Scrobble, Track
 class DataStore:
     _path: Path
     _data: dict[str, Any]
+
+    @staticmethod
+    def default() -> DataStore:
+        return DataStore(Path(DATA_JSON_PATH))
 
     def __init__(self, path: Path):
         self._path = path
@@ -27,6 +32,14 @@ class DataStore:
         tmp = self._path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self._data, indent=2, ensure_ascii=False))
         tmp.replace(self._path)
+
+    @property
+    def lastfm_session(self) -> str | None:
+        return self._data.get("lastfm_session")
+
+    @lastfm_session.setter
+    def lastfm_session(self, value: str) -> None:
+        self._data["lastfm_session"] = value
 
     @property
     def last_success_at(self) -> int | None:

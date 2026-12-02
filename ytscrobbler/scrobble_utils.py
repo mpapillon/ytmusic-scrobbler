@@ -5,11 +5,8 @@ Based on ytmusic-scrobbler-web worker implementation
 
 import math
 import sys
-import xml.etree.ElementTree as ET
 from datetime import datetime
-from typing import final
 
-from ytscrobbler import lastfm
 from ytscrobbler.errors import FailureType, ScrobblerError
 from ytscrobbler.models import Scrobble, SongToScrobble, Track
 
@@ -161,129 +158,6 @@ def categorize_error(error: Exception) -> FailureType:
         return FailureType.LASTFM
 
     return FailureType.UNKNOWN
-
-
-@final
-class SmartScrobbler:
-    """Enhanced scrobbler with smart features"""
-
-    def __init__(self, last_fm_api_key: str, last_fm_api_secret: str):
-        self.last_fm_api_key = last_fm_api_key
-        self.last_fm_api_secret = last_fm_api_secret
-        self.timestamp_calculator = ScrobbleTimestampCalculator()
-
-    def _sanitize_string(self, s: str) -> str:
-        """Sanitize string for Last.fm API"""
-        # Decode Unicode escape sequences
-        import re
-
-        s = re.sub(r"\\u([0-9A-Fa-f]{4})", lambda m: chr(int(m.group(1), 16)), s)
-
-        # Replace specific Unicode characters
-        replacements = {
-            "\u2026": "...",  # ellipsis
-            "\u2013": "-",  # en dash
-            "\u2014": "-",  # em dash
-            "\u2018": "'",  # left single quotation mark
-            "\u2019": "'",  # right single quotation mark
-            "\u201c": '"',  # left double quotation mark
-            "\u201d": '"',  # right double quotation mark
-        }
-
-        for old, new in replacements.items():
-            s = s.replace(old, new)
-
-        # Remove control characters and invalid Unicode
-        s = re.sub(r"[\u0000-\u001F\u007F\uFFFE\uFFFF]", "", s)
-
-        return s
-
-    def scrobble_song(
-        self, song: Track, last_fm_session_key: str, timestamp: str
-    ) -> bool:
-        """
-        Scrobble a single song to Last.fm
-
-        Args:
-            song: Normalized history entry (title, artist, album)
-            last_fm_session_key: User's Last.fm session key
-            timestamp: Unix timestamp as string
-
-        Returns:
-            True if scrobble was successful, False otherwise
-        """
-        params = {
-            "album": self._sanitize_string(song.album.name),
-            "api_key": self.last_fm_api_key,
-            "method": "track.scrobble",
-            "timestamp": timestamp,
-            "track": self._sanitize_string(song.title),
-            "artist": self._sanitize_string(song.artists[0].name),
-            "sk": last_fm_session_key,
-        }
-
-        # Use lastfm for scrobbling (assuming it's available)
-        xml_response = lastfm.scrobble(
-            params["track"],
-            params["artist"],
-            params["album"],
-            last_fm_session_key,
-            timestamp,
-        )
-
-        # Parse XML response
-        root = ET.fromstring(xml_response)
-        scrobbles = root.find("scrobbles")
-
-        if scrobbles is not None:
-            accepted = scrobbles.get("accepted", "0")
-            ignored = scrobbles.get("ignored", "0")
-
-            scrobble_elements = scrobbles.findall("scrobble")
-            for scrobble in scrobble_elements:
-                track_elem = scrobble.find("track")
-                artist_elem = scrobble.find("artist")
-                ignored_message = scrobble.find("ignoredMessage")
-
-                track_corrected = (
-                    track_elem.get("corrected", "0") if track_elem is not None else "0"
-                )
-                artist_corrected = (
-                    artist_elem.get("corrected", "0")
-                    if artist_elem is not None
-                    else "0"
-                )
-
-                if track_corrected != "0" or artist_corrected != "0":
-                    log_warning(
-                        f'Last.fm corrected "{song.title}" by {song.artist} -> '
-                        f'"{track_elem.text}" by "{artist_elem.text}"'
-                    )
-
-                if ignored_message is not None and ignored_message.text:
-                    log_warning(
-                        f'Last.fm ignored "{song.title}" by {song.artist}: {ignored_message.text}'
-                    )
-
-            # Return True if at least one scrobble was accepted (keeping original logic)
-            return accepted != "0" or ignored == "0"
-
-        log_warning(
-            f'Unexpected Last.fm response for "{song.title}" by {song.artist}: no scrobbles element'
-        )
-        return False
-
-    def calculate_timestamp(
-        self, position: int, total: int, window_start: int, window_end: int
-    ) -> str:
-        """Calculate timestamp for scrobbling at given position"""
-        return self.timestamp_calculator.calculate_scrobble_timestamp(
-            position, total, window_start, window_end
-        )
-
-    def categorize_error(self, error: Exception) -> FailureType:
-        """Categorize an error for smart handling"""
-        return categorize_error(error)
 
 
 class PositionTracker:
