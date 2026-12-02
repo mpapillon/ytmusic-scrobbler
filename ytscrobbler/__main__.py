@@ -1,7 +1,9 @@
 import argparse
 import sys
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 
 from ytscrobbler import (
     DATA_JSON_PATH,
@@ -22,79 +24,124 @@ from ytscrobbler.scrobble_utils import (
 from ytscrobbler.scrobbler import Scrobbler
 from ytscrobbler.store import DataStore
 
+AuthTarget = Literal["ytmusic", "lastfm"]
 
-def _parse_local_iso(value: str) -> datetime:
-    """Parse an ISO 8601 date/datetime as local time (tz info dropped). Raises ConfigError on bad format."""
+
+@dataclass(frozen=True, slots=True)
+class Args:
+    dry_run: bool
+    since: datetime | None
+    until: datetime | None
+    auth_target: AuthTarget | None
+
+
+def _local_iso_datetime(value: str) -> datetime:
+    """
+    Parse an ISO 8601 date/datetime as local time (tz info dropped).
+    Raises ArgumentTypeError on bad format.
+    """
     try:
         parsed = datetime.fromisoformat(value)
     except ValueError:
-        raise ConfigError(f"Invalid ISO 8601 datetime: {value!r}") from None
+        raise argparse.ArgumentTypeError(
+            f"Invalid ISO 8601 datetime: {value!r}"
+        ) from None
     if parsed.tzinfo is not None:
         parsed = parsed.replace(tzinfo=None)
     return parsed
 
 
-def main() -> int:
-    """Main entry point"""
+def _auth(target: AuthTarget) -> int:
+    try:
+        if target == "ytmusic":
+            ytmusic.refresh_auth()
+        elif target == "lastfm":
+            raise NotImplementedError("Last.fm authentication is not implemented yet")
+    except ConfigError as e:
+        log_error(str(e))
+        return e.failure_type.exit_code
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+def _parse_auth_args(parser: argparse.ArgumentParser) -> None:
+    subparsers = parser.add_subparsers(dest="command", title="commands")
+    auth_parser = subparsers.add_parser(
+        "auth",
+        help="Authenticate a service",
+        description="Authenticate a service.",
+    )
+    auth_parser.add_argument(
+        "target",
+        choices=["ytmusic", "lastfm"],
+        help="Service to authenticate",
+    )
+
+
+def _parse_args() -> Args:
     parser = argparse.ArgumentParser(
         description="Standalone YouTube Music Last.fm Scrobbler"
     )
+
     parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Fetch and process history without actually scrobbling to Last.fm or updating the local database",
     )
     parser.add_argument(
-        "--to-datetime",
+        "--since",
+        type=_local_iso_datetime,
         metavar="<ISO 8601>",
-        help="Scrobble to the specified datetime (ISO 8601 format)",
+        help="Start scrobbling from this local date/time instead of the last successful run (manual catch-up). Persisted as the new last success time unless --dry-run. Must not be in the future",
     )
     parser.add_argument(
-        "-l",
-        "--login",
-        action="store_true",
-        help="Interactively paste YouTube Music request headers to refresh credentials (nothing is scrobbled)",
-    )
-    parser.add_argument(
-        "--set-last-success",
+        "--until",
+        type=_local_iso_datetime,
         metavar="<ISO 8601>",
-        help="Manually set run_state.last_success_at before the run (manual catch-up). Rejected if in the future",
+        help="Stop scrobbling at this local date/time instead of now. Must not be in the future",
     )
-    args = parser.parse_args()
 
-    if args.login:
-        try:
-            ytmusic.refresh_auth()
-        except ConfigError as e:
-            log_error(str(e))
-            return 78
-        return 0
+    _parse_auth_args(parser)
+    ns = parser.parse_args()
 
-    to_datetime = datetime.now()
+    return Args(
+        dry_run=ns.dry_run,
+        since=ns.since,
+        until=ns.until,
+        auth_target=ns.target if ns.command == "auth" else None,
+    )
+
+
+def main() -> int:
+    args = _parse_args()
+
+    if args.auth_target:
+        return _auth(args.auth_target)
+
+    until = datetime.now()
 
     try:
-        if args.to_datetime:
-            parsed = _parse_local_iso(args.to_datetime)
-            if parsed > to_datetime:
-                log_error("to_datetime must be in the past")
-                return 78
-            to_datetime = parsed
-            log_info(f"Scrobbling to time: {to_datetime}")
+        if args.until:
+            if args.until > until:
+                log_error("'--until' must be in the past")
+                return FailureType.CONFIG.exit_code
+            until = args.until
+            log_info(f"Scrobbling to time: {until}")
 
         store = DataStore(Path(DATA_JSON_PATH))
 
         anchor_override: int | None = None
-        if args.set_last_success:
-            anchor = _parse_local_iso(args.set_last_success)
-            if anchor > to_datetime:
-                log_error("--set-last-success must be in the past")
-                return 78
+        if args.since:
+            anchor = args.since
+            if anchor > until:
+                log_error("'--since' must not be after '--until' (or now)")
+                return FailureType.CONFIG.exit_code
             anchor_override = int(anchor.timestamp())
             old = store.last_success_at
             if args.dry_run:
                 log_info(
-                    f"[DRY RUN] Would set last_success_at: {format_ts(old)} -> {format_ts(anchor_override)} "
-                    f"(not written, using in memory for this run)"
+                    f"[DRY RUN] Would set last_success_at: {format_ts(old)} -> {format_ts(anchor_override)}"
                 )
             else:
                 store.last_success_at = anchor_override
@@ -107,7 +154,7 @@ def main() -> int:
         process = Scrobbler(
             store,
             ytm_client,
-            to_datetime,
+            until,
             dry_run=args.dry_run,
             anchor_override=anchor_override,
         )
