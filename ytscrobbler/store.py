@@ -1,12 +1,11 @@
-from __future__ import annotations
-
 import json
 from datetime import datetime
 from pathlib import Path
 from typing import Any, final
 
-from ytscrobbler import DATA_JSON_PATH
 from ytscrobbler.models import Scrobble, Track
+
+DATA_JSON_PATH = "data.json"
 
 
 @final
@@ -15,7 +14,7 @@ class DataStore:
     _data: dict[str, Any]
 
     @staticmethod
-    def default() -> DataStore:
+    def default() -> "DataStore":
         return DataStore(Path(DATA_JSON_PATH))
 
     def __init__(self, path: Path):

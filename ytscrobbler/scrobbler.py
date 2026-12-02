@@ -6,6 +6,7 @@ from ytscrobbler.errors import (
     AuthError,
     FailureType,
 )
+from ytscrobbler.models import Track
 from ytscrobbler.scrobble_utils import (
     PositionTracker,
     ScrobbleTimestampCalculator,
@@ -134,84 +135,56 @@ class Scrobbler:
         window_start, window_end = compute_scrobble_window(last_success_at, now)
 
         songs_scrobbled = 0
-        scrobble_position = 0
         had_fatal_error = False
+        # Sent to Last.fm in one go once positions are stored
+        pending: list[lastfm.Scrobble] = []
 
         for item in songs_to_process:
             song = item["song"]
             position = item["position"]
             should_scrobble = item["should_scrobble"]
-            reason = item["reason"]
 
-            try:
-                if self.dry_run:
-                    if should_scrobble:
-                        action = "NEW" if reason == "new_song" else "RE-SCROBBLE"
-                        songs_scrobbled += 1
-                        log_info(
-                            f'[DRY RUN] Would scrobble ({action}): "{song.title}" by {song.artist}'
-                        )
-                        scrobble_position += 1
-                    continue
-
-                existing_scrobble = self._store.find_scrobble(song.video_id)
-
-                if existing_scrobble:
-                    new_max = max(
-                        existing_scrobble.max_array_position or position, position
-                    )
-                    self._store.update_scrobble_position(
-                        existing_scrobble.video_id, position, new_max
-                    )
-                else:
-                    self._store.insert_scrobble(song, position, position)
-
+            if self.dry_run:
                 if should_scrobble:
-                    timestamp = (
-                        ScrobbleTimestampCalculator.calculate_scrobble_timestamp(
-                            scrobble_position,
-                            total_to_scrobble,
-                            window_start,
-                            window_end,
-                        )
+                    songs_scrobbled += 1
+                    reason = "new" if item["reason"] == "new_song" else "replay"
+                    log_info(
+                        f'[DRY RUN] Would scrobble ({reason}): "{song.title}" by {song.artist}'
                     )
-                    action = "NEW" if reason == "new_song" else "RE-SCROBBLE"
+                continue
 
-                    result = self._lastfm.scrobble(song, timestamp)
+            existing_scrobble = self._store.find_scrobble(song.video_id)
+            if existing_scrobble:
+                new_max = max(
+                    existing_scrobble.max_array_position or position, position
+                )
+                self._store.update_scrobble_position(
+                    existing_scrobble.video_id, position, new_max
+                )
+            else:
+                self._store.insert_scrobble(song, position, position)
 
-                    if result.is_corrected:
-                        log_warning(
-                            f'Last.fm corrected "{song.title}" by {song.artist} -> '
-                            f'"{result.corrected_track or song.title}" by '
-                            f'"{result.corrected_artist or song.artist}"'
-                        )
-                    if result.ignored_message:
-                        log_warning(
-                            f'Last.fm ignored "{song.title}" by {song.artist}: '
-                            f"{result.ignored_message}"
-                        )
+            if should_scrobble:
+                timestamp = ScrobbleTimestampCalculator.calculate_scrobble_timestamp(
+                    len(pending), total_to_scrobble, window_start, window_end
+                )
+                pending.append(lastfm.Scrobble(song, timestamp))
 
-                    if result.accepted:
-                        songs_scrobbled += 1
-                        log_info(f'{action}: "{song.title}" by {song.artist}')
-                        scrobble_position += 1
-                    else:
-                        log_info(
-                            f'FAILED: "{song.title}" by {song.artist} (Last.fm rejected)'
-                        )
+        if not self.dry_run:
+            self._store.save()
 
-                self._store.save()
-
+        if pending:
+            try:
+                results = self._lastfm.scrobble(pending)
             except Exception as error:
                 failure_type = categorize_error(error)
                 log_error(
-                    f'Failed to process "{song.title}" by {song.artist}: {error} ({failure_type.value})'
+                    f"Failed to scrobble {len(pending)} songs: {error} ({failure_type.value})"
                 )
-
-                # Continue processing other songs unless it's an auth error
-                if failure_type == FailureType.AUTH:
-                    had_fatal_error = True
-                    break
+                had_fatal_error = failure_type == FailureType.AUTH
+            else:
+                for scrobble, result in zip(pending, results, strict=True):
+                    songs_scrobbled += self._report(scrobble.track, result)
 
         if not self.dry_run and not had_fatal_error:
             self._store.last_success_at = now
@@ -230,3 +203,23 @@ class Scrobbler:
 
         if had_fatal_error:
             raise AuthError("Scrobbling aborted after an authentication error.")
+
+    @staticmethod
+    def _report(song: Track, result: lastfm.ScrobbleResult) -> bool:
+        """Log the outcome of one scrobble. Returns True if it was accepted."""
+        if result.is_corrected:
+            log_warning(
+                f'Last.fm corrected "{song.title}" by {song.artist} -> '
+                f'"{result.corrected_track or song.title}" by '
+                f'"{result.corrected_artist or song.artist}"'
+            )
+        if result.ignored_message:
+            log_warning(
+                f'Last.fm ignored "{song.title}" by {song.artist}: '
+                f"{result.ignored_message}"
+            )
+        if result.accepted:
+            log_info(f'Scrobbled: "{song.title}" by {song.artist}')
+        else:
+            log_info(f'FAILED: "{song.title}" by {song.artist} (Last.fm rejected)')
+        return result.accepted

@@ -2,6 +2,7 @@ import hashlib
 import os
 import re
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -14,6 +15,8 @@ from ytscrobbler.scrobble_utils import log_info
 API_URL = "https://ws.audioscrobbler.com/2.0/"
 AUTH_URL = "https://www.last.fm/api/auth/"
 REQUEST_TIMEOUT = 30
+# track.scrobble accepts at most 50 tracks per request
+MAX_SCROBBLE_BATCH = 50
 
 AUTH_POLL_INTERVAL = 5
 AUTH_TIMEOUT = 5 * 60
@@ -38,6 +41,12 @@ def _sanitize(s: str) -> str:
     for old, new in _SANITIZE_REPLACEMENTS.items():
         s = s.replace(old, new)
     return re.sub(r"[\u0000-\u001F\u007F￾￿]", "", s)
+
+
+@dataclass(frozen=True, slots=True)
+class Scrobble:
+    track: Track
+    timestamp: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,34 +136,44 @@ class LastFmClient:
             raise LastFmError("Last.fm auth.getSession returned no session key")
         return key
 
-    def scrobble(self, song: Track, timestamp: str) -> ScrobbleResult:
-        payload = self._call(
-            "track.scrobble",
-            {
-                "timestamp": timestamp,
-                "track": _sanitize(song.title),
-                "artist": _sanitize(song.artists[0].name),
-                "album": _sanitize(song.album.name),
-            },
-        )
+    def scrobble(self, plays: Sequence[Scrobble]) -> list[ScrobbleResult]:
+        """Scrobble plays in batches. Results are in the same order as `plays`."""
+        results: list[ScrobbleResult] = []
+        for i in range(0, len(plays), MAX_SCROBBLE_BATCH):
+            results.extend(self._scrobble_batch(plays[i : i + MAX_SCROBBLE_BATCH]))
+        return results
 
-        scrobbles = payload.get("scrobbles") or {}
-        scrobble = scrobbles.get("scrobble")
+    def _scrobble_batch(self, plays: Sequence[Scrobble]) -> list[ScrobbleResult]:
+        params: dict[str, str] = {}
+        for i, play in enumerate(plays):
+            params[f"timestamp[{i}]"] = play.timestamp
+            params[f"track[{i}]"] = _sanitize(play.track.title)
+            params[f"artist[{i}]"] = _sanitize(play.track.artists[0].name)
+            params[f"album[{i}]"] = _sanitize(play.track.album.name)
 
-        if isinstance(scrobble, list):
-            scrobble = scrobble[0] if scrobble else None
-        if not scrobble:
-            raise LastFmError("Last.fm track.scrobble returned no scrobble")
+        payload = self._call("track.scrobble", params)
 
-        attr = scrobbles.get("@attr") or {}
-        ignored_message = (scrobble.get("ignoredMessage") or {}).get("#text")
-        return ScrobbleResult(
-            accepted=int(attr.get("accepted", 0)) > 0
-            or int(attr.get("ignored", 0)) == 0,
-            corrected_track=_corrected(scrobble.get("track")),
-            corrected_artist=_corrected(scrobble.get("artist")),
-            ignored_message=ignored_message or None,
-        )
+        entries = (payload.get("scrobbles") or {}).get("scrobble")
+        # A single scrobble comes back as an object, several as a list
+        if isinstance(entries, dict):
+            entries = [entries]
+        if not isinstance(entries, list) or len(entries) != len(plays):
+            raise LastFmError(
+                f"Last.fm track.scrobble returned {len(entries or [])} results "
+                f"for {len(plays)} plays"
+            )
+
+        return [_scrobble_result(entry) for entry in entries]
+
+
+def _scrobble_result(entry: dict[str, Any]) -> ScrobbleResult:
+    ignored = entry.get("ignoredMessage") or {}
+    return ScrobbleResult(
+        accepted=str(ignored.get("code", "0")) == "0",
+        corrected_track=_corrected(entry.get("track")),
+        corrected_artist=_corrected(entry.get("artist")),
+        ignored_message=ignored.get("#text") or None,
+    )
 
 
 def authenticate(client: LastFmClient) -> str:
