@@ -1,5 +1,6 @@
+import copy
 from dataclasses import dataclass
-from typing import Any, Literal, NotRequired, TypedDict
+from typing import Any, Literal, TypedDict, cast
 
 from ytmusicapi.type_alias import JsonDict
 
@@ -75,12 +76,21 @@ class Track:
         return self.played.lower() == "today"
 
 
-class SongToScrobble(TypedDict):
+@dataclass(frozen=True, slots=True)
+class SongToScrobble:
     song: Track
     position: int
     reason: Literal["calibration", "new_song", "reproduction", "position_update"]
-    should_scrobble: bool
-    previous_position: NotRequired[int | None]
+    previous_position: int | None = None
+
+    @property
+    def should_scrobble(self) -> bool:
+        return self.reason in ["new_song", "reproduction"]
+
+
+class ServiceStatusDict(TypedDict, total=False):
+    processed_at: str | None
+    error: str | None
 
 
 @dataclass
@@ -88,7 +98,7 @@ class Scrobble:
     json: dict[str, Any]
 
     def __init__(self, json: dict[str, Any] | None = None) -> None:
-        self.json = {} if json is None else json
+        self.json = {} if json is None else copy.deepcopy(json)
 
     @property
     def track(self) -> Track:
@@ -120,9 +130,18 @@ class Scrobble:
         self.json["array_position"] = value
 
     @property
-    def scrobbled_at(self) -> str | None:
-        return self.json.get("scrobbled_at")
+    def timestamp(self) -> int | None:
+        return self.json.get("timestamp")
 
-    @scrobbled_at.setter
-    def scrobbled_at(self, value: str):
-        self.json["scrobbled_at"] = value
+    @timestamp.setter
+    def timestamp(self, value: int):
+        self.json["timestamp"] = value
+
+    @property
+    def services(self) -> dict[str, ServiceStatusDict]:
+        return cast(
+            "dict[str, ServiceStatusDict]", self.json.setdefault("services", {})
+        )
+
+    def service(self, name: str) -> ServiceStatusDict:
+        return self.services.setdefault(name, {})

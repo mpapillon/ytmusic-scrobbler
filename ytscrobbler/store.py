@@ -1,9 +1,9 @@
+import copy
 import json
-from datetime import datetime
 from pathlib import Path
 from typing import Any, final
 
-from ytscrobbler.models import Scrobble, Track
+from ytscrobbler.models import Scrobble
 
 DATA_JSON_PATH = "data.json"
 
@@ -58,29 +58,8 @@ class DataStore:
     def find_scrobble(self, video_id: str) -> Scrobble | None:
         return Scrobble(s) if (s := self._scrobbles.get(video_id)) is not None else None
 
-    def insert_scrobble(
-        self,
-        track: Track,
-        array_position: int,
-        max_array_position: int | None,
-    ):
-        s = Scrobble()
-        s.track = track
-        s.array_position = array_position
-        s.max_array_position = max_array_position
-        s.scrobbled_at = datetime.now().isoformat()
-
-        self._scrobbles[s.video_id] = s.json
-
-    def update_scrobble_position(
-        self, video_id: str, array_position: int, max_array_position: int | None
-    ):
-        if (s := self.find_scrobble(video_id)) is None:
-            return
-
-        s.array_position = array_position
-        s.max_array_position = max_array_position
-        s.scrobbled_at = datetime.now().isoformat()
+    def upsert_scrobble(self, scrobble: Scrobble) -> None:
+        self._scrobbles[scrobble.video_id] = copy.deepcopy(scrobble.json)
 
     def delete_scrobbles(self, video_ids: list[str]):
         for video_id in video_ids:

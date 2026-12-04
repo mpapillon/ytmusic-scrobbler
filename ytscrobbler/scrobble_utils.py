@@ -67,7 +67,7 @@ class ScrobbleTimestampCalculator:
         total_songs_to_scrobble: int,
         window_start: int,
         window_end: int,
-    ) -> str:
+    ) -> int:
         """
         Calculate timestamp for scrobbling, distributing songs logarithmically across
         [window_start, window_end] (recent songs cluster near window_end, older songs
@@ -77,7 +77,7 @@ class ScrobbleTimestampCalculator:
         """
         # If only one song, place it 30 seconds before the end of the window
         if total_songs_to_scrobble == 1:
-            return str(window_end - 30)
+            return window_end - 30
 
         span = max(window_end - window_start, 0)
         min_offset = min(30, span)  # guard: don't exceed the span on very short windows
@@ -90,7 +90,7 @@ class ScrobbleTimestampCalculator:
         log_scale = math.log(1 + position_ratio * (math.e - 1))
         offset = min_offset + (span - min_offset) * log_scale
 
-        return str(int(window_end - offset))
+        return int(window_end - offset)
 
 
 def categorize_error(error: Exception) -> FailureType:
@@ -191,12 +191,11 @@ class PositionTracker:
             # First run ever: record today's songs as a baseline, scrobble nothing
             for i, track in enumerate(today_tracks):
                 songs_to_scrobble.append(
-                    {
-                        "song": track,
-                        "position": i + 1,
-                        "reason": "calibration",
-                        "should_scrobble": False,
-                    }
+                    SongToScrobble(
+                        song=track,
+                        position=i + 1,
+                        reason="calibration",
+                    )
                 )
         else:
             # Regular processing: check for new songs and re-reproductions
@@ -213,33 +212,30 @@ class PositionTracker:
                 if not saved_scrobble:
                     # New song - scrobble it
                     songs_to_scrobble.append(
-                        {
-                            "song": track,
-                            "position": current_position,
-                            "reason": "new_song",
-                            "should_scrobble": True,
-                        }
+                        SongToScrobble(
+                            song=track,
+                            position=current_position,
+                            reason="new_song",
+                        )
                     )
                 elif current_position < (saved_scrobble.array_position or int("inf")):
                     # Re-reproduction - song moved up in the list (better position than previous session)
                     songs_to_scrobble.append(
-                        {
-                            "song": track,
-                            "position": current_position,
-                            "reason": "reproduction",
-                            "should_scrobble": True,
-                            "previous_position": saved_scrobble.array_position,
-                        }
+                        SongToScrobble(
+                            song=track,
+                            position=current_position,
+                            reason="reproduction",
+                            previous_position=saved_scrobble.array_position,
+                        )
                     )
                 else:
                     # Song exists and hasn't moved up - just update position
                     songs_to_scrobble.append(
-                        {
-                            "song": track,
-                            "position": current_position,
-                            "reason": "position_update",
-                            "should_scrobble": False,
-                        }
+                        SongToScrobble(
+                            song=track,
+                            position=current_position,
+                            reason="position_update",
+                        )
                     )
 
         return songs_to_scrobble

@@ -6,7 +6,7 @@ from ytscrobbler.errors import (
     AuthError,
     FailureType,
 )
-from ytscrobbler.models import Track
+from ytscrobbler.models import Scrobble, Track
 from ytscrobbler.scrobble_utils import (
     PositionTracker,
     ScrobbleTimestampCalculator,
@@ -28,32 +28,32 @@ class Scrobbler:
         store: DataStore,
         ytm_client: ytmusic.YTMusicClient,
         lastfm_client: lastfm.LastFmClient,
-        to_datetime: datetime,
+        until: datetime,
         dry_run: bool = False,
         anchor_override: int | None = None,
     ):
         self._ytmusic = ytm_client
         self._lastfm = lastfm_client
-        self.to_datetime = to_datetime
-        self.dry_run = dry_run
-        self.anchor_override = anchor_override
+        self._until = until
+        self._dry_run = dry_run
+        self._anchor_override = anchor_override
 
-        self.position_tracker = PositionTracker()
+        self._position_tracker = PositionTracker()
         self._store = store
 
     def execute(self) -> None:
         """Run the full fetch/filter/scrobble flow. Raises ScrobblerError on failure."""
-        if self.dry_run:
+        if self._dry_run:
             log_info("Dry run mode: no songs will actually be scrobbled to Last.fm.\n")
 
         last_success_at = (
-            self.anchor_override
-            if self.anchor_override is not None
+            self._anchor_override
+            if self._anchor_override is not None
             else self._store.last_success_at
         )
-        if self.anchor_override is not None and self.dry_run:
+        if self._anchor_override is not None and self._dry_run:
             log_info(
-                f"[DRY RUN] Using last_success_at override: {format_ts(self.anchor_override)}"
+                f"[DRY RUN] Using last_success_at override: {format_ts(self._anchor_override)}"
             )
 
         if not self._lastfm.is_authenticated:
@@ -100,7 +100,7 @@ class Scrobbler:
                     s for s in scrobbles if s.video_id not in scrobbles_to_delete
                 ]
 
-                if self.dry_run:
+                if self._dry_run:
                     log_info(
                         f"[DRY RUN] Would remove {len(scrobbles_to_delete)} songs no longer in today's history"
                     )
@@ -109,17 +109,17 @@ class Scrobbler:
                         f"Removing {len(scrobbles_to_delete)} songs no longer in today's history"
                     )
                     self._store.delete_scrobbles(scrobbles_to_delete)
-                    self._store.save()
+                    self._save_store()
 
-        now = int(self.to_datetime.timestamp())
+        now = int(self._until.timestamp())
         is_first_time = last_success_at is None or last_success_at < start_of_day(now)
 
-        songs_to_process = self.position_tracker.detect_songs_to_scrobble(
+        songs_to_process = self._position_tracker.detect_songs_to_scrobble(
             today_tracks, scrobbles, is_first_time
         )
 
         # Count how many will actually be scrobbled
-        songs_to_scrobble = [s for s in songs_to_process if s["should_scrobble"]]
+        songs_to_scrobble = [s for s in songs_to_process if s.should_scrobble]
         total_to_scrobble = len(songs_to_scrobble)
 
         if is_first_time:
@@ -137,61 +137,76 @@ class Scrobbler:
         songs_scrobbled = 0
         had_fatal_error = False
         # Sent to Last.fm in one go once positions are stored
-        pending: list[lastfm.Scrobble] = []
+        pending: list[Scrobble] = []
 
         for item in songs_to_process:
-            song = item["song"]
-            position = item["position"]
-            should_scrobble = item["should_scrobble"]
+            song = item.song
+            position = item.position
+            should_scrobble = item.should_scrobble
 
-            if self.dry_run:
+            if self._dry_run:
                 if should_scrobble:
                     songs_scrobbled += 1
-                    reason = "new" if item["reason"] == "new_song" else "replay"
+                    reason = "new" if item.reason == "new_song" else "replay"
                     log_info(
                         f'[DRY RUN] Would scrobble ({reason}): "{song.title}" by {song.artist}'
                     )
                 continue
 
-            existing_scrobble = self._store.find_scrobble(song.video_id)
-            if existing_scrobble:
-                new_max = max(
-                    existing_scrobble.max_array_position or position, position
-                )
-                self._store.update_scrobble_position(
-                    existing_scrobble.video_id, position, new_max
+            if (scrobble := self._store.find_scrobble(song.video_id)) is not None:
+                scrobble.array_position = position
+                scrobble.max_array_position = max(
+                    scrobble.max_array_position or position, position
                 )
             else:
-                self._store.insert_scrobble(song, position, position)
+                scrobble = Scrobble()
+                scrobble.track = song
+                scrobble.array_position = scrobble.max_array_position = position
 
             if should_scrobble:
-                timestamp = ScrobbleTimestampCalculator.calculate_scrobble_timestamp(
-                    len(pending), total_to_scrobble, window_start, window_end
+                status = scrobble.service(self._lastfm.name)
+                status["error"] = None
+                status["processed_at"] = None
+                scrobble.timestamp = (
+                    ScrobbleTimestampCalculator.calculate_scrobble_timestamp(
+                        len(pending), total_to_scrobble, window_start, window_end
+                    )
                 )
-                pending.append(lastfm.Scrobble(song, timestamp))
+                pending.append(scrobble)
 
-        if not self.dry_run:
-            self._store.save()
+            self._store.upsert_scrobble(scrobble)
+
+        self._save_store()
 
         if pending:
             try:
                 results = self._lastfm.scrobble(pending)
-            except Exception as error:
-                failure_type = categorize_error(error)
+            except Exception as e:
+                failure_type = categorize_error(e)
                 log_error(
-                    f"Failed to scrobble {len(pending)} songs: {error} ({failure_type.value})"
+                    f"Failed to scrobble {len(pending)} songs: {e} ({failure_type.value})"
                 )
                 had_fatal_error = failure_type == FailureType.AUTH
+                for scrobble in pending:
+                    scrobble.service(self._lastfm.name)["error"] = (
+                        f"(code: {failure_type.value}) {e}"
+                    )
+                    self._store.upsert_scrobble(scrobble)
             else:
                 for scrobble, result in zip(pending, results, strict=True):
+                    scrobble.service(self._lastfm.name)["processed_at"] = (
+                        datetime.now().isoformat()
+                    )
                     songs_scrobbled += self._report(scrobble.track, result)
+                    self._store.upsert_scrobble(scrobble)
 
-        if not self.dry_run and not had_fatal_error:
+        if not self._dry_run and not had_fatal_error:
             self._store.last_success_at = now
-            self._store.save()
+
+        self._save_store()
 
         print()
-        if self.dry_run:
+        if self._dry_run:
             log_info(
                 f"Run complete: {len(today_tracks)} today, {songs_scrobbled} would be scrobbled"
             )
@@ -203,6 +218,10 @@ class Scrobbler:
 
         if had_fatal_error:
             raise AuthError("Scrobbling aborted after an authentication error.")
+
+    def _save_store(self) -> None:
+        if not self._dry_run:
+            self._store.save()
 
     @staticmethod
     def _report(song: Track, result: lastfm.ScrobbleResult) -> bool:

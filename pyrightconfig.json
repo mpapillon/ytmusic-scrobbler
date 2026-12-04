@@ -2,5 +2,5 @@
   "typeCheckingMode": "standard",
   "venvPath": ".",
   "venv": ".venv",
-  "include": ["ytscrobbler", "tests"],
+  "include": ["ytscrobbler"],
 }

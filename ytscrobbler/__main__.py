@@ -96,7 +96,8 @@ def _parse_args() -> Args:
         "--since",
         type=_local_iso_datetime,
         metavar="<ISO 8601>",
-        help="Start scrobbling from this local date/time instead of the last successful run (manual catch-up). Persisted as the new last success time unless --dry-run. Must not be in the future",
+        help="Start scrobbling from this local date/time instead of the last successful run (manual catch-up). "
+        "Persisted as the new last success time unless --dry-run. Must not be in the future",
     )
     parser.add_argument(
         "--until",

@@ -9,7 +9,7 @@ from typing import Any
 import requests
 
 from ytscrobbler.errors import ConfigError, LastFmError
-from ytscrobbler.models import Track
+from ytscrobbler.models import Scrobble
 from ytscrobbler.scrobble_utils import log_info
 
 API_URL = "https://ws.audioscrobbler.com/2.0/"
@@ -44,12 +44,6 @@ def _sanitize(s: str) -> str:
 
 
 @dataclass(frozen=True, slots=True)
-class Scrobble:
-    track: Track
-    timestamp: str
-
-
-@dataclass(frozen=True, slots=True)
 class ScrobbleResult:
     accepted: bool
     corrected_track: str | None = None
@@ -74,6 +68,10 @@ class LastFmClient:
         self.api_key = api_key
         self.secret_key = secret_key
         self.session_key = session_key
+
+    @property
+    def name(self) -> str:
+        return "Last.fm"
 
     @property
     def is_authenticated(self) -> bool:
@@ -137,7 +135,6 @@ class LastFmClient:
         return key
 
     def scrobble(self, plays: Sequence[Scrobble]) -> list[ScrobbleResult]:
-        """Scrobble plays in batches. Results are in the same order as `plays`."""
         results: list[ScrobbleResult] = []
         for i in range(0, len(plays), MAX_SCROBBLE_BATCH):
             results.extend(self._scrobble_batch(plays[i : i + MAX_SCROBBLE_BATCH]))
@@ -146,7 +143,7 @@ class LastFmClient:
     def _scrobble_batch(self, plays: Sequence[Scrobble]) -> list[ScrobbleResult]:
         params: dict[str, str] = {}
         for i, play in enumerate(plays):
-            params[f"timestamp[{i}]"] = play.timestamp
+            params[f"timestamp[{i}]"] = str(play.timestamp)
             params[f"track[{i}]"] = _sanitize(play.track.title)
             params[f"artist[{i}]"] = _sanitize(play.track.artists[0].name)
             params[f"album[{i}]"] = _sanitize(play.track.album.name)
