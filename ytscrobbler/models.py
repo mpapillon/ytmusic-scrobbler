@@ -62,9 +62,9 @@ class Track:
         return self.json.get("played") or ""
 
     @property
-    def duration_seconds(self) -> int | None:
+    def duration_seconds(self) -> int:
         value = self.json.get("duration_seconds")
-        return int(value) if isinstance(value, (int, float)) else None
+        return int(value) if isinstance(value, (int, float)) else 0
 
     @property
     def video_type(self) -> str:
@@ -86,7 +86,11 @@ class TrackToScrobble:
     track: Track
     position: int
     reason: Literal[
-        "calibration", "new_song", "reproduction", "position_update", "skipped"
+        "calibration",
+        "new_song",
+        "reproduction",
+        "position_update",
+        "skipped",
     ]
     previous_position: int | None = None
 

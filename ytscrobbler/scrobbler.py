@@ -9,7 +9,7 @@ from ytscrobbler.errors import (
 from ytscrobbler.models import Scrobble, Track
 from ytscrobbler.scrobble_utils import (
     PositionTracker,
-    ScrobbleTimestampCalculator,
+    calculate_scrobble_timestamps,
     categorize_error,
     compute_scrobble_window,
     format_ts,
@@ -136,6 +136,11 @@ class Scrobbler:
         )
 
         window_start, window_end = compute_scrobble_window(last_success_at, now)
+        timestamps = iter(
+            calculate_scrobble_timestamps(
+                [item.track for item in songs_to_scrobble], window_start, window_end
+            )
+        )
 
         songs_scrobbled = 0
         had_fatal_error = False
@@ -148,9 +153,7 @@ class Scrobbler:
             should_scrobble = item.should_scrobble
 
             if item.reason == "skipped":
-                log_info(
-                    f'Skipping "{song.title}": not played long enough since last run'
-                )
+                log_info(f'Skipping "{song.title}"')
 
             if self._dry_run:
                 if should_scrobble:
@@ -175,11 +178,7 @@ class Scrobbler:
                 status = scrobble.service(self._lastfm.name)
                 status["error"] = None
                 status["processed_at"] = None
-                scrobble.timestamp = (
-                    ScrobbleTimestampCalculator.calculate_scrobble_timestamp(
-                        len(pending), total_to_scrobble, window_start, window_end
-                    )
-                )
+                scrobble.timestamp = next(timestamps)
                 pending.append(scrobble)
 
             self._store.upsert_scrobble(scrobble)

@@ -3,8 +3,8 @@ Smart scrobbling utilities with improved timestamp distribution and error handli
 Based on ytmusic-scrobbler-web worker implementation
 """
 
-import math
 import sys
+from collections.abc import Sequence
 from datetime import datetime
 
 from ytscrobbler.errors import FailureType, ScrobblerError
@@ -58,39 +58,40 @@ def compute_scrobble_window(last_success_at: int | None, now: int) -> tuple[int,
     return window_start, now
 
 
-class ScrobbleTimestampCalculator:
-    """Smart timestamp calculator distributing scrobbles across a real time window"""
+RECENT_TRACK_OFFSET_SECONDS = 30
 
-    @staticmethod
-    def calculate_scrobble_timestamp(
-        songs_scrobbled_so_far: int,
-        total_songs_to_scrobble: int,
-        window_start: int,
-        window_end: int,
-    ) -> int:
-        """
-        Calculate timestamp for scrobbling, distributing songs logarithmically across
-        [window_start, window_end] (recent songs cluster near window_end, older songs
-        spread out toward window_start). The window itself is computed by the caller
-        from the real elapsed time since the last successful run, bounded to the
-        current calendar day.
-        """
-        # If only one song, place it 30 seconds before the end of the window
-        if total_songs_to_scrobble == 1:
-            return window_end - 30
 
-        span = max(window_end - window_start, 0)
-        min_offset = min(30, span)  # guard: don't exceed the span on very short windows
+def calculate_scrobble_timestamps(
+    tracks: Sequence[Track], window_start: int, window_end: int
+) -> list[int]:
+    """Return one timestamp per track, in the same (most recent first) order."""
+    if not tracks:
+        return []
 
-        # Calculate position ratio (0 = most recent, 1 = oldest)
-        position_ratio = songs_scrobbled_so_far / (total_songs_to_scrobble - 1)
+    durations: list[int] = []
+    for track in tracks:
+        duration = track.duration_seconds
+        if duration <= 0:
+            raise ValueError(f"Track {track.video_id!r} has no usable duration")
+        durations.append(duration)
 
-        # Logarithmic scaling: most recent songs cluster near min_offset,
-        # older songs spread out across the full window
-        log_scale = math.log(1 + position_ratio * (math.e - 1))
-        offset = min_offset + (span - min_offset) * log_scale
+    if len(tracks) == 1:
+        return [window_end - RECENT_TRACK_OFFSET_SECONDS]
 
-        return int(window_end - offset)
+    span = max(window_end - window_start, 0)
+    effective_start = window_end - span
+    anchor = window_end - min(RECENT_TRACK_OFFSET_SECONDS, span)
+
+    total = sum(durations)
+    available = anchor - effective_start
+    if total > available:
+        factor = available / total
+        durations = [int(duration * factor) for duration in durations]
+
+    timestamps = [anchor]
+    for duration in durations[1:]:
+        timestamps.append(timestamps[-1] - duration)
+    return timestamps
 
 
 def categorize_error(error: Exception) -> FailureType:
@@ -167,6 +168,27 @@ class PositionTracker:
         pass
 
     @staticmethod
+    def _filter_invalid_tracks(
+        candidates: list[TrackToScrobble],
+    ) -> list[TrackToScrobble]:
+        """Discard tracks the history returned without a usable duration."""
+        filtered: list[TrackToScrobble] = []
+        for item in candidates:
+            duration = item.track.duration_seconds
+            if duration <= 0:
+                filtered.append(
+                    TrackToScrobble(
+                        track=item.track,
+                        position=item.position,
+                        reason="skipped",
+                        previous_position=item.previous_position,
+                    )
+                )
+            else:
+                filtered.append(item)
+        return filtered
+
+    @staticmethod
     def _filter_short_plays(
         candidates: list[TrackToScrobble], elapsed_since_last_run: int | None
     ) -> list[TrackToScrobble]:
@@ -182,10 +204,9 @@ class PositionTracker:
 
         for item in reversed(candidates[1:]):
             duration = item.track.duration_seconds
-            if duration is None or remaining - duration / 2 > 0:
+            if remaining - duration / 2 > 0:
                 filtered.append(item)
-                if duration is not None:
-                    remaining -= duration / 2
+                remaining -= duration / 2
             else:
                 filtered.append(
                     TrackToScrobble(
@@ -277,6 +298,7 @@ class PositionTracker:
                         )
                     )
 
+        candidates = PositionTracker._filter_invalid_tracks(candidates)
         filtered = PositionTracker._filter_short_plays(
             candidates, elapsed_since_last_run
         )
