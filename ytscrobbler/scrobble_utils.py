@@ -8,7 +8,7 @@ import sys
 from datetime import datetime
 
 from ytscrobbler.errors import FailureType, ScrobblerError
-from ytscrobbler.models import Scrobble, SongToScrobble, Track
+from ytscrobbler.models import Scrobble, Track, TrackToScrobble
 
 
 def format_ts(ts: int | None) -> str:
@@ -167,32 +167,71 @@ class PositionTracker:
         pass
 
     @staticmethod
-    def detect_songs_to_scrobble(
+    def _filter_short_plays(
+        candidates: list[TrackToScrobble], elapsed_since_last_run: int | None
+    ) -> list[TrackToScrobble]:
+        if (
+            elapsed_since_last_run is None
+            or elapsed_since_last_run <= 0
+            or len(candidates) <= 1
+        ):
+            return candidates
+
+        remaining = float(elapsed_since_last_run)
+        filtered: list[TrackToScrobble] = []
+
+        for item in reversed(candidates[1:]):
+            duration = item.track.duration_seconds
+            if duration is None or remaining - duration / 2 > 0:
+                filtered.append(item)
+                if duration is not None:
+                    remaining -= duration / 2
+            else:
+                filtered.append(
+                    TrackToScrobble(
+                        track=item.track,
+                        position=item.position,
+                        reason="skipped",
+                        previous_position=item.previous_position,
+                    )
+                )
+
+        filtered.append(candidates[0])
+        filtered.reverse()
+        return filtered
+
+    @staticmethod
+    def detect_tracks_to_scrobble(
         today_tracks: list[Track],
         database_scrobbles: list[Scrobble],
         is_first_time: bool = False,
-    ) -> list[SongToScrobble]:
+        elapsed_since_last_run: int | None = None,
+    ) -> list[TrackToScrobble]:
         """
-        Determine which songs should be scrobbled based on position tracking
+        Determine which tracks should be scrobbled based on position tracking
 
         Args:
-            today_tracks: Songs from today's history (with position index)
-            database_songs: Songs already in database with max_array_position
+            today_tracks: Tracks from today's history (with position index)
+            database_songs: Tracks already in database with max_array_position
             is_first_time: Whether this is the very first run ever (empty DB) -
                 calibrates position tracking without scrobbling anything, so future
                 runs can detect genuinely new plays from a known baseline
+            elapsed_since_last_run: Seconds since the last successful run, used to
+                discard candidates that were skipped too quickly. None disables
+                the check.
 
         Returns:
             List of songs that should be scrobbled with their info
         """
-        songs_to_scrobble: list[SongToScrobble] = []
+        tracks_to_scrobble: list[TrackToScrobble] = []
+        candidates: list[TrackToScrobble] = []
 
         if is_first_time:
             # First run ever: record today's songs as a baseline, scrobble nothing
             for i, track in enumerate(today_tracks):
-                songs_to_scrobble.append(
-                    SongToScrobble(
-                        song=track,
+                tracks_to_scrobble.append(
+                    TrackToScrobble(
+                        track=track,
                         position=i + 1,
                         reason="calibration",
                     )
@@ -210,32 +249,39 @@ class PositionTracker:
                         break
 
                 if not saved_scrobble:
-                    # New song - scrobble it
-                    songs_to_scrobble.append(
-                        SongToScrobble(
-                            song=track,
-                            position=current_position,
-                            reason="new_song",
-                        )
+                    # New song - candidate for scrobbling
+                    candidate = TrackToScrobble(
+                        track=track,
+                        position=current_position,
+                        reason="new_song",
                     )
+                    tracks_to_scrobble.append(candidate)
+                    candidates.append(candidate)
                 elif current_position < (saved_scrobble.array_position or int("inf")):
                     # Re-reproduction - song moved up in the list (better position than previous session)
-                    songs_to_scrobble.append(
-                        SongToScrobble(
-                            song=track,
-                            position=current_position,
-                            reason="reproduction",
-                            previous_position=saved_scrobble.array_position,
-                        )
+                    candidate = TrackToScrobble(
+                        track=track,
+                        position=current_position,
+                        reason="reproduction",
+                        previous_position=saved_scrobble.array_position,
                     )
+                    tracks_to_scrobble.append(candidate)
+                    candidates.append(candidate)
                 else:
                     # Song exists and hasn't moved up - just update position
-                    songs_to_scrobble.append(
-                        SongToScrobble(
-                            song=track,
+                    tracks_to_scrobble.append(
+                        TrackToScrobble(
+                            track=track,
                             position=current_position,
                             reason="position_update",
                         )
                     )
 
-        return songs_to_scrobble
+        filtered = PositionTracker._filter_short_plays(
+            candidates, elapsed_since_last_run
+        )
+        filtered_iter = iter(filtered)
+        return [
+            next(filtered_iter) if item.should_scrobble else item
+            for item in tracks_to_scrobble
+        ]

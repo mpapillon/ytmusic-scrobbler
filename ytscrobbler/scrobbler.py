@@ -113,9 +113,12 @@ class Scrobbler:
 
         now = int(self._until.timestamp())
         is_first_time = last_success_at is None or last_success_at < start_of_day(now)
+        elapsed_since_last_run = (
+            now - last_success_at if last_success_at is not None else None
+        )
 
-        songs_to_process = self._position_tracker.detect_songs_to_scrobble(
-            today_tracks, scrobbles, is_first_time
+        songs_to_process = self._position_tracker.detect_tracks_to_scrobble(
+            today_tracks, scrobbles, is_first_time, elapsed_since_last_run
         )
 
         # Count how many will actually be scrobbled
@@ -140,9 +143,14 @@ class Scrobbler:
         pending: list[Scrobble] = []
 
         for item in songs_to_process:
-            song = item.song
+            song = item.track
             position = item.position
             should_scrobble = item.should_scrobble
+
+            if item.reason == "skipped":
+                log_info(
+                    f'Skipping "{song.title}": not played long enough since last run'
+                )
 
             if self._dry_run:
                 if should_scrobble:
