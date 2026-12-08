@@ -4,7 +4,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from ytscrobbler.models import Scrobble, Track
+from ytscrobbler.models import Track
 from ytscrobbler.scrobble_utils import PositionTracker, calculate_scrobble_timestamps
 
 
@@ -23,14 +23,6 @@ def make_track(video_id: str, title: str, duration_seconds: int | None = None) -
     return Track(json)
 
 
-def db_entry(song: Track, array_position: int) -> Scrobble:
-    scrobble = Scrobble()
-    scrobble.track = song
-    scrobble.array_position = array_position
-    scrobble.max_array_position = array_position
-    return scrobble
-
-
 class TestTrackDuration(unittest.TestCase):
     def test_duration_seconds_is_read_from_history(self):
         self.assertEqual(make_track("vid-a", "A", 321).duration_seconds, 321)
@@ -47,11 +39,11 @@ class TestFilterShortPlays(unittest.TestCase):
     """Candidates arrive in history order: most recent first."""
 
     def detect(
-        self, today: list[Track], elapsed: int, database: list[Scrobble] | None = None
+        self, today: list[Track], elapsed: int, positions: dict[str, int] | None = None
     ):
         return PositionTracker.detect_tracks_to_scrobble(
             today,
-            database or [],
+            positions or {},
             is_first_time=False,
             elapsed_since_last_run=elapsed,
         )
@@ -97,7 +89,7 @@ class TestFilterShortPlays(unittest.TestCase):
         new_song = make_track("vid-2", "New", 1000)
 
         result = self.detect(
-            [replayed, new_song], elapsed=1, database=[db_entry(replayed, 3)]
+            [replayed, new_song], elapsed=1, positions={replayed.video_id: 3}
         )
 
         self.assertEqual([item.reason for item in result], ["reproduction", "skipped"])
@@ -131,7 +123,7 @@ class TestFilterShortPlays(unittest.TestCase):
         tracks = [make_track(f"vid-{i}", f"Song {i}", 1000) for i in range(1, 4)]
 
         result = PositionTracker.detect_tracks_to_scrobble(
-            tracks, [], is_first_time=True, elapsed_since_last_run=1
+            tracks, {}, is_first_time=True, elapsed_since_last_run=1
         )
 
         self.assertTrue(all(item.reason == "calibration" for item in result))

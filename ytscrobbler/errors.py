@@ -71,6 +71,12 @@ class LastFmAuthError(AuthError):
         self.code = code
 
 
+class PendingListensError(ScrobblerError):
+    """Listens are still waiting in a retry queue."""
+
+    failure_type: FailureType = FailureType.TEMPORARY
+
+
 class ConfigError(ScrobblerError):
     """Missing or invalid configuration (env vars, cookie, etc.)."""
 

@@ -1,66 +1,43 @@
-import copy
 import json
 from pathlib import Path
-from typing import Any, final
+from typing import Any, TypedDict, cast, final
 
-from ytscrobbler.models import Scrobble
+from ytscrobbler.models import PendingListen
 
 DATA_JSON_PATH = "data.json"
 
 
+class StoreData(TypedDict, total=False):
+    lastfm_session: str
+    last_fetch_at: int
+    positions: dict[str, int]
+    pending: dict[str, list[PendingListen]]
+
+
 @final
 class DataStore:
-    _path: Path
-    _data: dict[str, Any]
+    path: Path
+    data: StoreData
 
     @staticmethod
     def default() -> "DataStore":
         return DataStore(Path(DATA_JSON_PATH))
 
     def __init__(self, path: Path):
-        self._path = path
-        self._data = self._load()
+        self.path = path
+        self.data = self._load()
 
-    def _load(self) -> dict[str, Any]:
-        if not self._path.is_file():
+    def _load(self) -> StoreData:
+        if not self.path.is_file():
             return {}
-        with open(self._path, "r") as f:
-            return json.load(f)
+        with open(self.path, "r") as f:
+            raw: dict[str, Any] = json.load(f)
+        return cast(StoreData, raw)
 
     def save(self) -> None:
-        tmp = self._path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self._data, indent=2, ensure_ascii=False))
-        tmp.replace(self._path)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.data, indent=2, ensure_ascii=False))
+        tmp.replace(self.path)
 
-    @property
-    def lastfm_session(self) -> str | None:
-        return self._data.get("lastfm_session")
-
-    @lastfm_session.setter
-    def lastfm_session(self, value: str) -> None:
-        self._data["lastfm_session"] = value
-
-    @property
-    def last_success_at(self) -> int | None:
-        return self._data.get("last_success_at")
-
-    @last_success_at.setter
-    def last_success_at(self, value: int):
-        self._data["last_success_at"] = value
-
-    @property
-    def _scrobbles(self) -> dict[str, dict[str, Any]]:
-        return self._data.setdefault("scrobbles", {})
-
-    def get_scrobbles(self) -> list[Scrobble]:
-        return [Scrobble(s) for s in self._scrobbles.values()]
-
-    def find_scrobble(self, video_id: str) -> Scrobble | None:
-        return Scrobble(s) if (s := self._scrobbles.get(video_id)) is not None else None
-
-    def upsert_scrobble(self, scrobble: Scrobble) -> None:
-        self._scrobbles[scrobble.video_id] = copy.deepcopy(scrobble.json)
-
-    def delete_scrobbles(self, video_ids: list[str]):
-        for video_id in video_ids:
-            self._scrobbles.pop(video_id, None)
+    def pending(self, service_id: str) -> list[PendingListen]:
+        return self.data.setdefault("pending", {}).setdefault(service_id, [])

@@ -9,7 +9,7 @@ from typing import Any
 import requests
 
 from ytscrobbler.errors import ConfigError, LastFmAuthError, LastFmError
-from ytscrobbler.models import Scrobble
+from ytscrobbler.models import Listen, Track
 from ytscrobbler.scrobble_utils import log_info
 
 API_URL = "https://ws.audioscrobbler.com/2.0/"
@@ -71,8 +71,16 @@ class LastFmClient:
         self.session_key = session_key
 
     @property
+    def id(self) -> str:
+        return "lastfm"
+
+    @property
     def name(self) -> str:
         return "Last.fm"
+
+    @property
+    def batch_size(self) -> int:
+        return MAX_SCROBBLE_BATCH
 
     @property
     def is_authenticated(self) -> bool:
@@ -140,19 +148,20 @@ class LastFmClient:
             raise LastFmError("Last.fm auth.getSession returned no session key")
         return key
 
-    def scrobble(self, plays: Sequence[Scrobble]) -> list[ScrobbleResult]:
-        results: list[ScrobbleResult] = []
-        for i in range(0, len(plays), MAX_SCROBBLE_BATCH):
-            results.extend(self._scrobble_batch(plays[i : i + MAX_SCROBBLE_BATCH]))
-        return results
+    def scrobble(self, plays: Sequence[Listen]) -> list[ScrobbleResult]:
+        if len(plays) > self.batch_size:
+            raise ValueError(
+                f"Last.fm accepts at most {self.batch_size} scrobbles per request, "
+                f"got {len(plays)}"
+            )
 
-    def _scrobble_batch(self, plays: Sequence[Scrobble]) -> list[ScrobbleResult]:
         params: dict[str, str] = {}
         for i, play in enumerate(plays):
-            params[f"timestamp[{i}]"] = str(play.timestamp)
-            params[f"track[{i}]"] = _sanitize(play.track.title)
-            params[f"artist[{i}]"] = _sanitize(play.track.artists[0].name)
-            params[f"album[{i}]"] = _sanitize(play.track.album.name)
+            track = Track(play["track"])
+            params[f"timestamp[{i}]"] = str(play["timestamp"])
+            params[f"track[{i}]"] = _sanitize(track.title)
+            params[f"artist[{i}]"] = _sanitize(track.artists[0].name)
+            params[f"album[{i}]"] = _sanitize(track.album.name)
 
         payload = self._call("track.scrobble", params)
 

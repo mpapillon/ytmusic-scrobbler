@@ -130,7 +130,7 @@ python -m ytscrobbler auth {ytmusic,lastfm}
 | `auth ytmusic`       | Create or refresh YouTube Music credentials (`browser.json`) |
 | `auth lastfm`        | Authorize the app on Last.fm and save the session key to `data.json` |
 | `--dry-run`          | Fetch and process history without scrobbling or writing `data.json` |
-| `--since <datetime>` | Start from this local date/time instead of the last successful run (manual catch-up). Saved as the new last success time unless `--dry-run`. Must not be in the future |
+| `--since <datetime>` | Start from this local date/time instead of the last history fetch (manual catch-up). Saved as the new last fetch time unless `--dry-run`. Must not be in the future |
 | `--until <datetime>` | Stop at this local date/time instead of now. Must not be in the future nor before `--since` |
 
 Dates are ISO 8601 in local time, date only or date and time (`2026-12-02`,
@@ -141,10 +141,21 @@ Dates are ISO 8601 in local time, date only or date and time (`2026-12-02`,
 python -m ytscrobbler --dry-run --since 2026-12-02T09:00
 ```
 
+### Retry queue
+
+New listens are saved in `data.json` before being sent. If sending fails
+(network, Last.fm outage, expired session), they stay in a retry queue instead
+of being lost. Listens Last.fm rejects (e.g. timestamp older than 14 days) are
+only logged and dropped.
+
+The queue is resent automatically on every run, along with the new listens.
+While it is not empty after a run, the run exits with code `75`, so a failure
+keeps alerting until it is resolved.
+
 ## ✨ Features
 
 - **ytmusicapi-based fetching** - History comes from `ytmusicapi.get_history()` (the same API the web player uses), so no fragile HTML parsing
-- **Smart timestamp distribution** - Logarithmic spread across the time since your last successful run, clamped to the current day. First run ever only calibrates position tracking (nothing is scrobbled).
+- **Smart timestamp distribution** - Logarithmic spread across the time since your last history fetch, clamped to the current day. First run ever only calibrates position tracking (nothing is scrobbled).
 - **Better duplicate detection** - Tracks re-reproductions and position changes
 - **Robust error handling** - Categorizes and handles different error types
 - **Enhanced logging** - Better visibility into processing and language detection
@@ -160,9 +171,9 @@ python -m ytscrobbler --dry-run --since 2026-12-02T09:00
 2. **Detects today's songs**
 3. **First run ever**: records today's songs as a position-tracking baseline, scrobbles nothing
 4. **Later runs**: smart position tracking identifies new songs and re-reproductions
-5. **Calculates timestamps**: logarithmic spread across the time since your last successful run, clamped to today
-6. **Scrobbles to Last.fm** with proper error handling and retry logic
-7. **Updates the tracking file** with enhanced tracking information
+5. **Calculates timestamps**: logarithmic spread across the time since your last history fetch, clamped to today
+6. **Queues the new listens** in `data.json` with the updated positions
+7. **Scrobbles them to Last.fm**: sent and rejected listens leave the queue, failed ones stay queued for the next run
 
 ## 🔧 Configuration
 
@@ -180,7 +191,7 @@ LASTFM_SESSION=your_session_key
 |-----------------|-------------|
 | `.env`          | Last.fm API key and secret |
 | `browser.json`  | YouTube Music credentials (created by `auth ytmusic`, keep private) |
-| `data.json`     | Scrobble history, run state and Last.fm session key (written by `auth lastfm`, keep private) |
+| `data.json`     | Today's track positions, last fetch time, retry queue and Last.fm session key (written by `auth lastfm`, keep private) |
 
 ## 🐛 Troubleshooting
 

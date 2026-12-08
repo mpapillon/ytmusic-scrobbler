@@ -1,22 +1,19 @@
-from datetime import datetime
+from collections.abc import Sequence
 from typing import final
 
-from ytscrobbler import lastfm, ytmusic
+from ytscrobbler import lastfm
 from ytscrobbler.errors import (
     AuthError,
     FailureType,
+    PendingListensError,
 )
-from ytscrobbler.models import Scrobble, Track
+from ytscrobbler.models import PendingListen, Track
 from ytscrobbler.scrobble_utils import (
-    PositionTracker,
-    calculate_scrobble_timestamps,
     categorize_error,
-    compute_scrobble_window,
     format_ts,
     log_error,
     log_info,
     log_warning,
-    start_of_day,
 )
 from ytscrobbler.store import DataStore
 
@@ -26,209 +23,98 @@ class Scrobbler:
     def __init__(
         self,
         store: DataStore,
-        ytm_client: ytmusic.YTMusicClient,
         lastfm_client: lastfm.LastFmClient,
-        until: datetime,
         dry_run: bool = False,
-        anchor_override: int | None = None,
     ):
-        self._ytmusic = ytm_client
-        self._lastfm = lastfm_client
-        self._until = until
-        self._dry_run = dry_run
-        self._anchor_override = anchor_override
-
-        self._position_tracker = PositionTracker()
         self._store = store
+        self._lastfm = lastfm_client
+        self._dry_run = dry_run
+        self._auth_failed = False
 
-    def execute(self) -> None:
-        """Run the full fetch/filter/scrobble flow. Raises ScrobblerError on failure."""
-        if self._dry_run:
-            log_info("Dry run mode: no songs will actually be scrobbled to Last.fm.\n")
+    @property
+    def service_id(self) -> str:
+        return self._lastfm.id
 
-        last_success_at = (
-            self._anchor_override
-            if self._anchor_override is not None
-            else self._store.last_success_at
-        )
-        if self._anchor_override is not None and self._dry_run:
-            log_info(
-                f"[DRY RUN] Using last_success_at override: {format_ts(self._anchor_override)}"
-            )
+    def queue(self) -> list[PendingListen]:
+        """Returns a copy of the listens queue."""
+        return list(self._store.pending(self.service_id))
 
+    def enqueue(self, listens: Sequence[PendingListen]) -> None:
+        self._store.pending(self.service_id).extend(listens)
+        if not self._dry_run:
+            self._store.save()
+
+    def require_auth(self) -> None:
         if not self._lastfm.is_authenticated:
             raise AuthError("Last.fm is not authenticated. Run `auth lastfm` first.")
 
-        log_info("Fetching YouTube Music history...")
-        history = self._ytmusic.get_history()
-        log_info(f"Retrieved {len(history)} songs from history")
+    def scrobble(self) -> None:
+        listens = self.queue()
 
-        today_tracks = [
-            track
-            for track in history
-            if track.was_played_today and track.is_regular_track
-        ]
-        log_info(f"Found {len(today_tracks)} songs played today")
-
-        if len(today_tracks) == 0:
-            log_info("Nothing to scrobble.")
+        if self._dry_run:
+            self._log_dry_run(listens)
             return
 
-        print()
+        scrobbled = 0
+        batch_size = self._lastfm.batch_size
 
-        scrobbles = self._store.get_scrobbles()
+        for i in range(0, len(listens), batch_size):
+            batch = listens[i : i + batch_size]
+            for listen in batch:
+                listen["attempts"] += 1
 
-        # Clean up database: remove songs not in today's history
-        if scrobbles:
-            scrobbles_to_delete: list[str] = []
-            for scrobble in scrobbles:
-                found = False
-                for today_song in today_tracks:
-                    if today_song.video_id == scrobble.video_id:
-                        found = True
-                        break
-
-                if not found:
-                    scrobbles_to_delete.append(scrobble.video_id)
-
-            if scrobbles_to_delete:
-                # Drop these from the in-memory list too, not just the DB table -
-                # otherwise a song that legitimately replays later in the day still
-                # matches its stale in-memory entry and gets wrongly treated as
-                # "already known" instead of a new play.
-                scrobbles = [
-                    s for s in scrobbles if s.video_id not in scrobbles_to_delete
-                ]
-
-                if self._dry_run:
-                    log_info(
-                        f"[DRY RUN] Would remove {len(scrobbles_to_delete)} songs no longer in today's history"
-                    )
-                else:
-                    log_info(
-                        f"Removing {len(scrobbles_to_delete)} songs no longer in today's history"
-                    )
-                    self._store.delete_scrobbles(scrobbles_to_delete)
-                    self._save_store()
-
-        now = int(self._until.timestamp())
-        is_first_time = last_success_at is None or last_success_at < start_of_day(now)
-        elapsed_since_last_run = (
-            now - last_success_at if last_success_at is not None else None
-        )
-
-        songs_to_process = self._position_tracker.detect_tracks_to_scrobble(
-            today_tracks, scrobbles, is_first_time, elapsed_since_last_run
-        )
-
-        # Count how many will actually be scrobbled
-        songs_to_scrobble = [s for s in songs_to_process if s.should_scrobble]
-        total_to_scrobble = len(songs_to_scrobble)
-
-        if is_first_time:
-            log_info(
-                f"Calibration run: recording {len(today_tracks)} songs as a baseline, nothing scrobbled. "
-                f"Future runs will scrobble new plays going forward."
-            )
-
-        log_info(
-            f"Processing {len(songs_to_process)} songs ({total_to_scrobble} will be scrobbled)"
-        )
-
-        window_start, window_end = compute_scrobble_window(last_success_at, now)
-        timestamps = iter(
-            calculate_scrobble_timestamps(
-                [item.track for item in songs_to_scrobble], window_start, window_end
-            )
-        )
-
-        songs_scrobbled = 0
-        had_fatal_error = False
-        # Sent to Last.fm in one go once positions are stored
-        pending: list[Scrobble] = []
-
-        for item in songs_to_process:
-            song = item.track
-            position = item.position
-            should_scrobble = item.should_scrobble
-
-            if item.reason == "skipped":
-                log_info(f'Skipping "{song.title}"')
-
-            if self._dry_run:
-                if should_scrobble:
-                    songs_scrobbled += 1
-                    reason = "new" if item.reason == "new_song" else "replay"
-                    log_info(
-                        f'[DRY RUN] Would scrobble ({reason}): "{song.title}" by {song.artist}'
-                    )
-                continue
-
-            if (scrobble := self._store.find_scrobble(song.video_id)) is not None:
-                scrobble.array_position = position
-                scrobble.max_array_position = max(
-                    scrobble.max_array_position or position, position
-                )
-            else:
-                scrobble = Scrobble()
-                scrobble.track = song
-                scrobble.array_position = scrobble.max_array_position = position
-
-            if should_scrobble:
-                status = scrobble.service(self._lastfm.name)
-                status["error"] = None
-                status["processed_at"] = None
-                scrobble.timestamp = next(timestamps)
-                pending.append(scrobble)
-
-            self._store.upsert_scrobble(scrobble)
-
-        self._save_store()
-
-        if pending:
             try:
-                results = self._lastfm.scrobble(pending)
+                results = self._lastfm.scrobble(batch)
             except Exception as e:
                 failure_type = categorize_error(e)
                 log_error(
-                    f"Failed to scrobble {len(pending)} songs: {e} ({failure_type.value})"
+                    f"Failed to scrobble {len(batch)} songs: {e} ({failure_type.value})"
                 )
-                had_fatal_error = failure_type == FailureType.AUTH
-                for scrobble in pending:
-                    scrobble.service(self._lastfm.name)["error"] = (
-                        f"(code: {failure_type.value}) {e}"
-                    )
-                    self._store.upsert_scrobble(scrobble)
+                for listen in batch:
+                    listen["error"] = f"(code: {failure_type.value}) {e}"
+                if failure_type == FailureType.AUTH:
+                    self._auth_failed = True
             else:
-                for scrobble, result in zip(pending, results, strict=True):
-                    scrobble.service(self._lastfm.name)["processed_at"] = (
-                        datetime.now().isoformat()
-                    )
-                    songs_scrobbled += self._report(scrobble.track, result)
-                    self._store.upsert_scrobble(scrobble)
+                for listen, result in zip(batch, results, strict=True):
+                    scrobbled += self._report(Track(listen["track"]), result)
+                done = {id(listen) for listen in batch}
+                pending = self._store.pending(self.service_id)
+                pending[:] = [l for l in pending if id(l) not in done]
 
-        if not self._dry_run and not had_fatal_error:
-            self._store.last_success_at = now
-
-        self._save_store()
-
-        print()
-        if self._dry_run:
-            log_info(
-                f"Run complete: {len(today_tracks)} today, {songs_scrobbled} would be scrobbled"
-            )
-        else:
-            log_info(
-                f"Run complete: {len(today_tracks)} today, {songs_scrobbled} scrobbled, "
-                f"{len(songs_to_process)} processed"
-            )
-
-        if had_fatal_error:
-            raise AuthError("Scrobbling aborted after an authentication error.")
-
-    def _save_store(self) -> None:
-        if not self._dry_run:
             self._store.save()
+
+            if self._auth_failed:
+                break
+
+        if listens:
+            log_info(f"Run complete: {scrobbled}/{len(listens)} scrobbled")
+
+        self._check_queue()
+
+    def _check_queue(self) -> None:
+        if self._auth_failed:
+            raise AuthError(
+                "Scrobbling aborted after an authentication error. Run `auth lastfm`."
+            )
+        if queue := self.queue():
+            raise PendingListensError(
+                f"{len(queue)} listens pending for {self._lastfm.name}."
+            )
+
+    def _log_dry_run(self, listens: Sequence[PendingListen]) -> None:
+        for listen in listens:
+            track = Track(listen["track"])
+            suffix = (
+                f" (retry, {listen['attempts']} attempts, last error: {listen['error']})"
+                if listen["attempts"]
+                else ""
+            )
+            log_info(
+                f"[DRY RUN] Would scrobble {format_ts(listen['timestamp'])} "
+                f'"{track.title}" by {track.artist}{suffix}'
+            )
+        print()
+        log_info(f"[DRY RUN] {len(listens)} listens would be scrobbled")
 
     @staticmethod
     def _report(song: Track, result: lastfm.ScrobbleResult) -> bool:

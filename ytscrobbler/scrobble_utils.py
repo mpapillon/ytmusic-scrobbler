@@ -1,14 +1,9 @@
-"""
-Smart scrobbling utilities with improved timestamp distribution and error handling
-Based on ytmusic-scrobbler-web worker implementation
-"""
-
 import sys
 from collections.abc import Sequence
 from datetime import datetime
 
 from ytscrobbler.errors import FailureType, ScrobblerError
-from ytscrobbler.models import Scrobble, Track, TrackToScrobble
+from ytscrobbler.models import Track, TrackToScrobble
 
 
 def format_ts(ts: int | None) -> str:
@@ -39,11 +34,11 @@ def start_of_day(now: int) -> int:
     )
 
 
-def compute_scrobble_window(last_success_at: int | None, now: int) -> tuple[int, int]:
+def compute_scrobble_window(last_fetch_at: int | None, now: int) -> tuple[int, int]:
     """
     Compute the [window_start, now] range fake timestamps get distributed across.
 
-    window_start is the later of the last successful run and the start of the
+    window_start is the later of the last history fetch and the start of the
     current calendar day (local time, derived from `now`) - so a short gap since
     the last run keeps the window tight, a long gap (outage recovery) widens it to
     cover the real elapsed time, and a multi-day gap still never reaches back past
@@ -51,9 +46,7 @@ def compute_scrobble_window(last_success_at: int | None, now: int) -> tuple[int,
     "Yesterday" or older).
     """
     window_start = (
-        max(last_success_at, start_of_day(now))
-        if last_success_at
-        else start_of_day(now)
+        max(last_fetch_at, start_of_day(now)) if last_fetch_at else start_of_day(now)
     )
     return window_start, now
 
@@ -224,7 +217,7 @@ class PositionTracker:
     @staticmethod
     def detect_tracks_to_scrobble(
         today_tracks: list[Track],
-        database_scrobbles: list[Scrobble],
+        positions: dict[str, int],
         is_first_time: bool = False,
         elapsed_since_last_run: int | None = None,
     ) -> list[TrackToScrobble]:
@@ -233,11 +226,11 @@ class PositionTracker:
 
         Args:
             today_tracks: Tracks from today's history (with position index)
-            database_songs: Tracks already in database with max_array_position
-            is_first_time: Whether this is the very first run ever (empty DB) -
+            positions: Position of each known track in the previous history, by video id
+            is_first_time: Whether this is the very first run ever (no saved positions) -
                 calibrates position tracking without scrobbling anything, so future
                 runs can detect genuinely new plays from a known baseline
-            elapsed_since_last_run: Seconds since the last successful run, used to
+            elapsed_since_last_run: Seconds since the last history fetch, used to
                 discard candidates that were skipped too quickly. None disables
                 the check.
 
@@ -262,14 +255,9 @@ class PositionTracker:
             for i, track in enumerate(today_tracks):
                 current_position = i + 1
 
-                # Find matching song in database
-                saved_scrobble: Scrobble | None = None
-                for scrobble in database_scrobbles:
-                    if scrobble.video_id == track.video_id:
-                        saved_scrobble = scrobble
-                        break
+                previous_position = positions.get(track.video_id)
 
-                if not saved_scrobble:
+                if previous_position is None:
                     # New song - candidate for scrobbling
                     candidate = TrackToScrobble(
                         track=track,
@@ -278,13 +266,13 @@ class PositionTracker:
                     )
                     tracks_to_scrobble.append(candidate)
                     candidates.append(candidate)
-                elif current_position < (saved_scrobble.array_position or int("inf")):
+                elif current_position < previous_position:
                     # Re-reproduction - song moved up in the list (better position than previous session)
                     candidate = TrackToScrobble(
                         track=track,
                         position=current_position,
                         reason="reproduction",
-                        previous_position=saved_scrobble.array_position,
+                        previous_position=previous_position,
                     )
                     tracks_to_scrobble.append(candidate)
                     candidates.append(candidate)
