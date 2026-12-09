@@ -8,7 +8,7 @@ from typing import Any
 
 import requests
 
-from ytscrobbler.errors import ConfigError, LastFmError
+from ytscrobbler.errors import ConfigError, LastFmAuthError, LastFmError
 from ytscrobbler.models import Scrobble
 from ytscrobbler.scrobble_utils import log_info
 
@@ -23,6 +23,7 @@ AUTH_TIMEOUT = 5 * 60
 
 # auth.getSession: "This token has not been authorized"
 ERROR_TOKEN_NOT_AUTHORIZED = "14"
+AUTH_ERROR_CODES = frozenset({"4", "9", "10", ERROR_TOKEN_NOT_AUTHORIZED, "26"})
 
 _SANITIZE_REPLACEMENTS = {
     "…": "...",  # ellipsis
@@ -65,8 +66,8 @@ class LastFmClient:
     def __init__(
         self, api_key: str, secret_key: str, session_key: str | None = None
     ) -> None:
-        self.api_key = api_key
-        self.secret_key = secret_key
+        self._api_key = api_key
+        self._secret_key = secret_key
         self.session_key = session_key
 
     @property
@@ -78,16 +79,18 @@ class LastFmClient:
         return self.session_key is not None
 
     def _sign(self, params: dict[str, str]) -> str:
-        payload = "".join(k + params[k] for k in sorted(params)) + self.secret_key
+        payload = "".join(k + params[k] for k in sorted(params)) + self._secret_key
         return hashlib.md5(payload.encode("utf8")).hexdigest()
 
     def _call(
         self, method: str, params: dict[str, str], with_session: bool = True
     ) -> dict[str, Any]:
-        data = {"method": method, "api_key": self.api_key, **params}
+        data = {"method": method, "api_key": self._api_key, **params}
         if with_session:
             if self.session_key is None:
-                raise LastFmError(f"Last.fm {method} requires an authenticated session")
+                raise LastFmAuthError(
+                    f"Last.fm {method} requires an authenticated session"
+                )
             data["sk"] = self.session_key
         data["api_sig"] = self._sign(data)
         data["format"] = "json"
@@ -106,9 +109,12 @@ class LastFmClient:
 
         if "error" in payload:
             message = payload.get("message") or response.text
-            raise LastFmError(
-                f"Last.fm {method} failed: {message}", code=str(payload["error"])
-            )
+            err_code = str(payload["error"])
+            if err_code in AUTH_ERROR_CODES:
+                raise LastFmAuthError(
+                    f"Last.fm {method} failed: {message}", code=err_code
+                )
+            raise LastFmError(f"Last.fm {method} failed: {message}", code=err_code)
         return payload
 
     def get_token(self) -> str:
@@ -118,14 +124,14 @@ class LastFmClient:
         return token
 
     def auth_url(self, token: str) -> str:
-        return f"{AUTH_URL}?api_key={self.api_key}&token={token}"
+        return f"{AUTH_URL}?api_key={self._api_key}&token={token}"
 
     def get_session(self, token: str) -> str | None:
         try:
             payload = self._call(
                 "auth.getSession", {"token": token}, with_session=False
             )
-        except LastFmError as e:
+        except LastFmAuthError as e:
             if e.code == ERROR_TOKEN_NOT_AUTHORIZED:
                 return None
             raise

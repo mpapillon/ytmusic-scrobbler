@@ -10,9 +10,7 @@ from ytscrobbler import (
     ytmusic,
 )
 from ytscrobbler.errors import (
-    ConfigError,
     FailureType,
-    LastFmError,
     ScrobblerError,
     YTMusicAuthError,
 )
@@ -60,7 +58,7 @@ def _auth(target: AuthTarget) -> int:
             store = DataStore.default()
             store.lastfm_session = lastfm.authenticate(lastfm.client_from_env())
             store.save()
-    except (ConfigError, LastFmError) as e:
+    except ScrobblerError as e:
         log_error(str(e))
         return e.failure_type.exit_code
     except KeyboardInterrupt:

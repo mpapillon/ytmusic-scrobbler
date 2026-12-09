@@ -22,19 +22,15 @@ class ScrobblerError(Exception):
     """Base class for all errors raised by this project."""
 
     failure_type: FailureType = FailureType.UNKNOWN
-    retriable: bool = True
 
-    def __init__(self, message: str = "", *, retriable: bool | None = None):
+    def __init__(self, message: str = ""):
         super().__init__(message)
-        if retriable is not None:
-            self.retriable = retriable
 
 
 class AuthError(ScrobblerError):
     """Credentials are missing, expired, or invalid."""
 
     failure_type: FailureType = FailureType.AUTH
-    retriable: bool = False
 
 
 class YTMusicAuthError(AuthError):
@@ -57,9 +53,21 @@ class LastFmError(ScrobblerError):
         message: str = "",
         *,
         code: str | None = None,
-        retriable: bool | None = None,
     ):
-        super().__init__(message, retriable=retriable)
+        super().__init__(message)
+        self.code = code
+
+
+class LastFmAuthError(AuthError):
+    """Last.fm credentials are missing, expired, or invalid."""
+
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        code: str | None = None,
+    ):
+        super().__init__(message)
         self.code = code
 
 
