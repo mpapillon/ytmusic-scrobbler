@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import os
 import sys
@@ -87,6 +89,10 @@ class FakeYTMusic:
 
 class ScrobblerTestCase(unittest.TestCase):
     def setUp(self) -> None:
+        stack = contextlib.ExitStack()
+        stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+        stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+        self.addCleanup(stack.close)
         self._dir = tempfile.TemporaryDirectory()
         self.path = Path(self._dir.name) / "data.json"
         self.lastfm = FakeLastFm()
