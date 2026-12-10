@@ -75,10 +75,6 @@ class Track:
             a.name.endswith(" - Topic") for a in self.artists
         )
 
-    @property
-    def was_played_today(self) -> bool:
-        return self.played.lower() == "today"
-
 
 @dataclass(frozen=True, slots=True)
 class TrackToScrobble:

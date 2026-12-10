@@ -75,8 +75,8 @@ python -m ytscrobbler auth lastfm
 ```
 
 Always pass your timezone with `TZ` (e.g. `-e TZ=Europe/Paris`). Without it the
-container runs in UTC, and the script's "today" boundaries shift by a few hours,
-which can make it miss or duplicate songs. Set it on every run — do not rely on
+container runs in UTC, and the script's day boundaries shift by a few hours,
+which can make it miss or duplicate songs. Set it on every run. Do not rely on
 `.env`, since `TZ` must be in the environment before Python starts.
 
 #### Test with a dry run
@@ -154,26 +154,16 @@ keeps alerting until it is resolved.
 
 ## ✨ Features
 
-- **ytmusicapi-based fetching** - History comes from `ytmusicapi.get_history()` (the same API the web player uses), so no fragile HTML parsing
-- **Smart timestamp distribution** - Logarithmic spread across the time since your last history fetch, clamped to the current day. First run ever only calibrates position tracking (nothing is scrobbled).
+- **ytmusicapi-based fetching** - History comes from [ytmusicapi](https://github.com/sigma67/ytmusicapi)
+- **Smart timestamp distribution** - Fake timestamps anchored near the end of each run and spread backwards by track duration, within a window starting at the last history fetch (clamped to the start of yesterday). First run ever only calibrates position tracking (nothing is scrobbled).
 - **Better duplicate detection** - Tracks re-reproductions and position changes
 - **Robust error handling** - Categorizes and handles different error types
-- **Enhanced logging** - Better visibility into processing and language detection
 
 **⚠️ Considerations:**
 - Credentials are Google session cookies, valid only while your browser session lives
 - Periodically refresh them with `python -m ytscrobbler auth ytmusic` (the script tells you when they've expired)
 - Note: ytmusicapi's long-lived OAuth flow is currently broken upstream ([sigma67/ytmusicapi#813](https://github.com/sigma67/ytmusicapi/issues/813)), hence browser-header auth for now
 
-## 📝 How It Works
-
-1. **Fetches your play history**
-2. **Detects today's songs**
-3. **First run ever**: records today's songs as a position-tracking baseline, scrobbles nothing
-4. **Later runs**: smart position tracking identifies new songs and re-reproductions
-5. **Calculates timestamps**: logarithmic spread across the time since your last history fetch, clamped to today
-6. **Queues the new listens** in `data.json` with the updated positions
-7. **Scrobbles them to Last.fm**: sent and rejected listens leave the queue, failed ones stay queued for the next run
 
 ## 🔧 Configuration
 
@@ -191,7 +181,7 @@ LASTFM_SESSION=your_session_key
 |-----------------|-------------|
 | `.env`          | Last.fm API key and secret |
 | `browser.json`  | YouTube Music credentials (created by `auth ytmusic`, keep private) |
-| `data.json`     | Today's track positions, last fetch time, retry queue and Last.fm session key (written by `auth lastfm`, keep private) |
+| `data.json`     | Recent track positions (today and yesterday), last fetch time, retry queue and Last.fm session key (written by `auth lastfm`, keep private) |
 
 ## 🐛 Troubleshooting
 

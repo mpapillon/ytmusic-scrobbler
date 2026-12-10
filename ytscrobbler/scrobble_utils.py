@@ -1,5 +1,5 @@
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import datetime
 
 from ytscrobbler.errors import FailureType, ScrobblerError
@@ -25,36 +25,16 @@ def log_error(message: str) -> None:
     print(f"Error: {message}", file=sys.stderr)
 
 
-def start_of_day(now: int) -> int:
-    """Midnight (local time) of the calendar day containing `now`."""
-    return int(
-        datetime.fromtimestamp(now)
-        .replace(hour=0, minute=0, second=0, microsecond=0)
-        .timestamp()
-    )
-
-
-def compute_scrobble_window(last_fetch_at: int | None, now: int) -> tuple[int, int]:
-    """
-    Compute the [window_start, now] range fake timestamps get distributed across.
-
-    window_start is the later of the last history fetch and the start of the
-    current calendar day (local time, derived from `now`) - so a short gap since
-    the last run keeps the window tight, a long gap (outage recovery) widens it to
-    cover the real elapsed time, and a multi-day gap still never reaches back past
-    today (there's no reliable timestamp for anything YouTube Music files under
-    "Yesterday" or older).
-    """
-    window_start = (
-        max(last_fetch_at, start_of_day(now)) if last_fetch_at else start_of_day(now)
-    )
-    return window_start, now
+def start_of_day(ts: int | datetime) -> int:
+    """Midnight (local time) of the calendar day containing `ts`."""
+    dt = datetime.fromtimestamp(ts) if isinstance(ts, int) else ts
+    return int(dt.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
 
 
 RECENT_TRACK_OFFSET_SECONDS = 30
 
 
-def calculate_scrobble_timestamps(
+def calculate_listen_timestamps(
     tracks: Sequence[Track], window_start: int, window_end: int
 ) -> list[int]:
     """Return one timestamp per track, in the same (most recent first) order."""
@@ -183,13 +163,9 @@ class PositionTracker:
 
     @staticmethod
     def _filter_short_plays(
-        candidates: list[TrackToScrobble], elapsed_since_last_run: int | None
+        candidates: list[TrackToScrobble], elapsed_since_last_run: int
     ) -> list[TrackToScrobble]:
-        if (
-            elapsed_since_last_run is None
-            or elapsed_since_last_run <= 0
-            or len(candidates) <= 1
-        ):
+        if elapsed_since_last_run <= 0 or len(candidates) <= 1:
             return candidates
 
         remaining = float(elapsed_since_last_run)
@@ -216,33 +192,36 @@ class PositionTracker:
 
     @staticmethod
     def detect_tracks_to_scrobble(
-        today_tracks: list[Track],
+        tracks: Iterable[Track],
         positions: dict[str, int],
-        is_first_time: bool = False,
-        elapsed_since_last_run: int | None = None,
+        is_first_time: bool,
+        elapsed_since_last_run: int,
     ) -> list[TrackToScrobble]:
         """
         Determine which tracks should be scrobbled based on position tracking
 
         Args:
-            today_tracks: Tracks from today's history (with position index)
+            tracks: Deduplicated history tracks, most recent first (positions are
+                their 1-based indices)
             positions: Position of each known track in the previous history, by video id
-            is_first_time: Whether this is the very first run ever (no saved positions) -
-                calibrates position tracking without scrobbling anything, so future
-                runs can detect genuinely new plays from a known baseline
+            is_first_time: Whether no history fetch has been recorded yet - records
+                the tracks as a baseline without scrobbling anything, so future runs
+                can detect genuinely new plays from a known baseline
             elapsed_since_last_run: Seconds since the last history fetch, used to
-                discard candidates that were skipped too quickly. None disables
+                discard candidates that were skipped too quickly. <= 0 disables
                 the check.
 
         Returns:
-            List of songs that should be scrobbled with their info
+            One TrackToScrobble per track, in the same order. Callers filter on
+            `should_scrobble`; the others carry the reasons used to rebuild the
+            positions baseline and log skipped tracks.
         """
         tracks_to_scrobble: list[TrackToScrobble] = []
         candidates: list[TrackToScrobble] = []
 
         if is_first_time:
-            # First run ever: record today's songs as a baseline, scrobble nothing
-            for i, track in enumerate(today_tracks):
+            # First run ever: record the collected tracks as a baseline, scrobble nothing
+            for i, track in enumerate(tracks):
                 tracks_to_scrobble.append(
                     TrackToScrobble(
                         track=track,
@@ -252,7 +231,7 @@ class PositionTracker:
                 )
         else:
             # Regular processing: check for new songs and re-reproductions
-            for i, track in enumerate(today_tracks):
+            for i, track in enumerate(tracks):
                 current_position = i + 1
 
                 previous_position = positions.get(track.video_id)

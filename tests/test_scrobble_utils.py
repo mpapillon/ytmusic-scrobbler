@@ -5,7 +5,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from ytscrobbler.models import Track
-from ytscrobbler.scrobble_utils import PositionTracker, calculate_scrobble_timestamps
+from ytscrobbler.scrobble_utils import PositionTracker, calculate_listen_timestamps
 
 
 def make_track(video_id: str, title: str, duration_seconds: int | None = None) -> Track:
@@ -134,7 +134,7 @@ class TestCalculateScrobbleTimestamps(unittest.TestCase):
     END = 1_700_000_000
 
     def calculate(self, tracks: list[Track], start: int, end: int) -> list[int]:
-        return calculate_scrobble_timestamps(tracks, start, end)
+        return calculate_listen_timestamps(tracks, start, end)
 
     def assert_no_overlap(self, tracks: list[Track], timestamps: list[int]) -> None:
         for i in range(len(timestamps) - 1):
