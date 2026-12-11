@@ -129,7 +129,7 @@ def categorize_error(error: Exception) -> FailureType:
         keyword in error_message
         for keyword in ["audioscrobbler", "last.fm", "scrobble"]
     ):
-        return FailureType.LASTFM
+        return FailureType.TEMPORARY
 
     return FailureType.UNKNOWN
 

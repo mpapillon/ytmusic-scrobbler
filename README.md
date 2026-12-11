@@ -1,18 +1,24 @@
-# YouTube Music Last.fm Scrobbler
+# YouTube Music Scrobbler
 
-The YouTube Music Last.fm Scrobbler is a Python application that fetches your YouTube Music listening history from the last 24 hours and scrobbles it to Last.fm.
+The YouTube Music Scrobbler is a Python application that fetches your YouTube Music listening history from the last 48 hours and scrobbles it to your listening services.
+
+Supported services:
+
+ - [Last.fm](https://www.last.fm/)
+ - [ListenBrainz](https://listenbrainz.org/)
+ - [Koito](https://github.com/gabehf/Koito)
 
 ## 🚀 Quick Start
 
 ### Prerequisites
 
-1. Install Python 3.8+ and dependencies:
+1. Install Python 3.14+ and dependencies:
    ```bash
    # using pip (a venv is recommended)
    pip install -r requirements.txt
    ```
 
-2. Get your Last.fm API credentials from [Last.fm API](https://www.last.fm/api/account/create)
+2. Get your Last.fm API credentials from [Last.fm API](https://www.last.fm/api/account/create) (from December 2026, you need a Pro account to create a new API Key). See [Services configuration](#-services-configuration) for all options
 
 3. Create a `.env` file:
    ```bash
@@ -22,7 +28,7 @@ The YouTube Music Last.fm Scrobbler is a Python application that fetches your Yo
 
 ### Authenticate
 
-Before the first run, authenticate both services once:
+Before the first run, authenticate YouTube Music and Last.fm (if configured):
 
 1. **YouTube Music**, with the interactive login flow (see below for the headers to paste):
    ```bash
@@ -56,67 +62,13 @@ See [Usage](#-usage) for all options.
 > which expires the copied headers faster. A private window nobody else uses
 > stays untouched, so the credentials last noticeably longer.
 
-### Podman/Docker
+### Files Used
 
-The application can run in a container: credentials and state (`.env`, `browser.json`, `data.json`) are simply mounted from the host at runtime.
-
-Build the image:
-
-```bash
-podman build -t ytmusic-scrobbler .
-# Docker: docker build -t ytmusic-scrobbler .
-```
-
-Authenticate **on the host** first, so `browser.json` and `data.json` exist before mounting them (see Quick Start):
-
-```bash
-python -m ytscrobbler auth ytmusic
-python -m ytscrobbler auth lastfm
-```
-
-Always pass your timezone with `TZ` (e.g. `-e TZ=Europe/Paris`). Without it the
-container runs in UTC, and the script's day boundaries shift by a few hours,
-which can make it miss or duplicate songs. Set it on every run. Do not rely on
-`.env`, since `TZ` must be in the environment before Python starts.
-
-#### Test with a dry run
-
-The simplest option is to mount the whole project directory as `/data`.
-The `.env`, `browser.json` and `data.json` are then picked up automatically:
-
-```bash
-podman run --rm -it \
-  -e TZ=Europe/Paris \
-  -v "$PWD:/data:Z" \
-  ytmusic-scrobbler --dry-run
-```
-
-Or mount only what is needed and inject secrets with `--env-file`:
-
-```bash
-podman run --rm -it \
-  -e TZ=Europe/Paris \
-  --env-file .env \
-  -v "$PWD/browser.json:/data/browser.json:ro,Z" \
-  -v "$PWD/data.json:/data/data.json:Z" \
-  ytmusic-scrobbler --dry-run
-```
-
-> Replace `Europe/Paris` with your own timezone. 
-> Add `:Z` on SELinux systems (Fedora, RHEL), drop it on Docker or macOS.
-
-#### Run for real
-
-Once the dry run looks right, drop `--dry-run`:
-
-```bash
-podman run --rm \
-  -e TZ=Europe/Paris \
-  --env-file .env \
-  -v "$PWD/browser.json:/data/browser.json:ro,Z" \
-  -v "$PWD/data.json:/data/data.json:Z" \
-  ytmusic-scrobbler
-```
+| File            | Description |
+|-----------------|-------------|
+| `.env`          | Services API key and secret (optional) |
+| `browser.json`  | YouTube Music credentials (created by `auth ytmusic`, keep private) |
+| `data.json`     | Recent track positions, last fetch time, retry queue and Last.fm session key (written by `auth lastfm`, keep private) |
 
 ## 💻 Usage
 
@@ -144,9 +96,8 @@ python -m ytscrobbler --dry-run --since 2026-12-02T09:00
 ### Retry queue
 
 New listens are saved in `data.json` before being sent. If sending fails
-(network, Last.fm outage, expired session), they stay in a retry queue instead
-of being lost. Listens Last.fm rejects (e.g. timestamp older than 14 days) are
-only logged and dropped.
+(network, service outage, expired session), they stay in a retry queue instead
+of being lost.
 
 The queue is resent automatically on every run, along with the new listens.
 While it is not empty after a run, the run exits with code `75`, so a failure
@@ -165,40 +116,104 @@ keeps alerting until it is resolved.
 - Note: ytmusicapi's long-lived OAuth flow is currently broken upstream ([sigma67/ytmusicapi#813](https://github.com/sigma67/ytmusicapi/issues/813)), hence browser-header auth for now
 
 
-## 🔧 Configuration
+## 🔧 Services configuration
 
-### Environment Variables (.env)
+### Last.fm
+
+**⚠️ From December 2026, you need a Pro account to create a new API Key**
+
+1. Get your Last.fm API credentials from [Last.fm API](https://www.last.fm/api/account/create)
+   ```bash
+   LAST_FM_API=your_lastfm_api_key
+   LAST_FM_API_SECRET=your_lastfm_api_secret
+
+   # Optional: overrides the session key saved in data.json by `auth lastfm`
+   LAST_FM_SESSION=your_session_key
+   ```
+2. Authenticate with `python -m ytscrobbler auth lastfm`
+
+### ListenBrainz
+
+Get your user token from your [Listenbrainz settings](https://listenbrainz.org/settings/) :
 ```bash
-LAST_FM_API=your_lastfm_api_key
-LAST_FM_API_SECRET=your_lastfm_api_secret
-
-# Optional: overrides the session key saved in data.json by `auth lastfm`
-LASTFM_SESSION=your_session_key
+LISTENBRAINZ_TOKEN=your_listenbrainz_user_token
 ```
 
-### Files Used
-| File            | Description |
-|-----------------|-------------|
-| `.env`          | Last.fm API key and secret |
-| `browser.json`  | YouTube Music credentials (created by `auth ytmusic`, keep private) |
-| `data.json`     | Recent track positions (today and yesterday), last fetch time, retry queue and Last.fm session key (written by `auth lastfm`, keep private) |
+### Koito
+
+```bash
+KOITO_API_URL=http://localhost:4110
+KOITO_TOKEN=your_listenbrainz_user_token
+```
+
+## 🏗️ Running in a container
+
+The application can run in a container: credentials and state (`.env`, `browser.json`, `data.json`) are simply mounted from the host at runtime.
+
+Build the image:
+
+```bash
+podman build -t ytmusic-scrobbler .
+# Docker: docker build -t ytmusic-scrobbler .
+```
+
+Authenticate **on the host** first, so `browser.json` and `data.json` exist before mounting them (see Quick Start):
+
+```bash
+python -m ytscrobbler auth ytmusic
+python -m ytscrobbler auth lastfm
+```
+
+Always pass your timezone with `TZ` (e.g. `-e TZ=Europe/Paris`). Without it the
+container runs in UTC, and the script's day boundaries shift by a few hours,
+which can make it miss or duplicate songs. Set it on every run. Do not rely on
+`.env`, since `TZ` must be in the environment before Python starts.
+
+### Test with a dry run
+
+The simplest option is to mount the whole project directory as `/data`.
+The `.env`, `browser.json` and `data.json` are then picked up automatically:
+
+```bash
+podman run --rm -it \
+  -e TZ=Europe/Paris \
+  -v "$PWD:/data:Z" \
+  ytmusic-scrobbler --dry-run
+```
+
+Or mount only what is needed and inject secrets with `--env-file`:
+
+```bash
+podman run --rm -it \
+  -e TZ=Europe/Paris \
+  --env-file .env \
+  -v "$PWD/browser.json:/data/browser.json:ro,Z" \
+  -v "$PWD/data.json:/data/data.json:Z" \
+  ytmusic-scrobbler --dry-run
+```
+
+> Replace `Europe/Paris` with your own timezone. 
+> Add `:Z` on SELinux systems (Fedora, RHEL), drop it on Docker or macOS.
+
+### Run for real
+
+Once the dry run looks right, drop `--dry-run`:
+
+```bash
+podman run --rm \
+  -e TZ=Europe/Paris \
+  --env-file .env \
+  -v "$PWD/browser.json:/data/browser.json:ro,Z" \
+  -v "$PWD/data.json:/data/data.json:Z" \
+  ytmusic-scrobbler
+```
 
 ## 🐛 Troubleshooting
-
-**❌ "Missing LAST_FM_API or LAST_FM_API_SECRET environment variables"**
-- Fill both values in `.env` (see Quick Start)
-
-**❌ "Last.fm is not authenticated. Run `auth lastfm` first."**
-- Run `python -m ytscrobbler auth lastfm`. Needed once, or again if `data.json` was deleted
-
-**❌ "YouTube Music credentials not found: browser.json does not exist"**
-- Run `python -m ytscrobbler auth ytmusic` to create it (see Quick Start)
-
 **❌ "The following entries are missing in your headers: cookie, x-goog-authuser"**
-- You copied headers from the wrong request - pick a `browse` request while signed in
+- You copied headers from the wrong request: pick a `browse` request while signed in
 
 **❌ "authentication failed" / history request returned no data**
-- Your `browser.json` credentials have expired - refresh them with `auth ytmusic`
+- Your `browser.json` credentials have expired: refresh them with `auth ytmusic`
 - Sessions typically last days to weeks while you stay logged in in the browser
 
 ## ⏰ Automation
@@ -210,7 +225,7 @@ You can automate the scrobbler with a cron job or a systemd timer. Any interval 
 */15 * * * * cd /path/to/ytmusic-scrobbler && /path/to/python -m ytscrobbler
 ```
 
-Test with `--dry-run` first to preview a run without committing to Last.fm.
+Test with `--dry-run` first to preview a run without committing to scrobbling service.
 
 ## 🤝 Contributing
 

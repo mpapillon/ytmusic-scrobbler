@@ -13,7 +13,6 @@ class FailureType(Enum):
     AUTH = ("AUTH", 77)  # EX_NOPERM
     NETWORK = ("NETWORK", 75)  # EX_TEMPFAIL
     TEMPORARY = ("TEMPORARY", 75)  # EX_TEMPFAIL
-    LASTFM = ("LASTFM", 75)  # EX_TEMPFAIL
     CONFIG = ("CONFIG", 78)  # EX_CONFIG
     UNKNOWN = ("UNKNOWN", 70)  # EX_SOFTWARE
 
@@ -46,7 +45,7 @@ class YTMusicFetchError(ScrobblerError):
 class LastFmError(ScrobblerError):
     """The Last.fm API returned an error."""
 
-    failure_type: FailureType = FailureType.LASTFM
+    failure_type: FailureType = FailureType.TEMPORARY
 
     def __init__(
         self,
@@ -81,3 +80,24 @@ class ConfigError(ScrobblerError):
     """Missing or invalid configuration (env vars, cookie, etc.)."""
 
     failure_type: FailureType = FailureType.CONFIG
+
+
+# ListenBrainz
+
+
+class ListenBrainzError(ScrobblerError):
+    """The ListenBrainz API returned an error."""
+
+    failure_type: FailureType = FailureType.TEMPORARY
+
+    def __init__(self, message: str = "", *, client_name: str):
+        super().__init__(message)
+        self.client_name = client_name
+
+
+class ListenBrainzAuthError(AuthError):
+    """ListenBrainz token is missing, expired, or invalid."""
+
+    def __init__(self, message: str = "", *, client_name: str):
+        super().__init__(message)
+        self.client_name = client_name

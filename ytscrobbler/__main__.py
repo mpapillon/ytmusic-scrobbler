@@ -1,31 +1,15 @@
 import argparse
-import os
 import sys
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from ytscrobbler import (
-    lastfm,
-    ytmusic,
-)
+from ytscrobbler import commands, ytmusic
 from ytscrobbler.collector import ListenCollector
-from ytscrobbler.errors import (
-    FailureType,
-    ScrobblerError,
-    YTMusicAuthError,
-)
-from ytscrobbler.scrobble_utils import (
-    format_ts,
-    log_error,
-    log_info,
-    log_warning,
-)
-from ytscrobbler.scrobbler import Scrobbler
+from ytscrobbler.errors import FailureType, ScrobblerError
+from ytscrobbler.scrobble_utils import format_ts, log_error, log_info
+from ytscrobbler.services.types import Service
 from ytscrobbler.store import DataStore
-from ytscrobbler.sync import sync
-
-AuthTarget = Literal["ytmusic", "lastfm"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,7 +17,7 @@ class Args:
     dry_run: bool
     since: datetime | None
     until: datetime | None
-    auth_target: AuthTarget | None
+    auth_target: commands.AuthTarget | None
     command: Literal["run", "auth"]
 
 
@@ -53,28 +37,6 @@ def _local_iso_datetime(value: str) -> datetime:
     return parsed
 
 
-def _auth(target: AuthTarget) -> int:
-    try:
-        if target == "ytmusic":
-            ytmusic.refresh_auth()
-        elif target == "lastfm":
-            store = DataStore.default()
-            store.data["lastfm_session"] = lastfm.authenticate(lastfm.client_from_env())
-            store.save()
-    except ScrobblerError as e:
-        log_error(str(e))
-        return e.failure_type.exit_code
-    except KeyboardInterrupt:
-        return 130
-    return 0
-
-
-def _lastfm_client(store: DataStore) -> lastfm.LastFmClient:
-    return lastfm.client_from_env(
-        os.environ.get("LASTFM_SESSION") or store.data.get("lastfm_session")
-    )
-
-
 def _add_commands_parser(parser: argparse.ArgumentParser) -> None:
     subparsers = parser.add_subparsers(dest="command", title="commands")
     auth_parser = subparsers.add_parser(
@@ -84,7 +46,7 @@ def _add_commands_parser(parser: argparse.ArgumentParser) -> None:
     )
     auth_parser.add_argument(
         "target",
-        choices=["ytmusic", "lastfm"],
+        choices=["ytmusic", Service.LASTFM.value],
         help="Service to authenticate",
     )
 
@@ -127,7 +89,7 @@ def main() -> int:
     args = _parse_args()
 
     if args.auth_target:
-        return _auth(args.auth_target)
+        return commands.auth(args.auth_target)
 
     until = datetime.now()
 
@@ -159,19 +121,11 @@ def main() -> int:
                     f"last_fetch_at manually set: {format_ts(old)} -> {format_ts(since_ts)}"
                 )
 
-        scrobbler = Scrobbler(store, _lastfm_client(store), dry_run=args.dry_run)
         collector = ListenCollector(store, ytmusic.YTMusicClient(), args.dry_run)
-        sync(collector, scrobbler, until)
-        return 0
-    except YTMusicAuthError as e:
-        ytmusic.handle_authentication_error(e)
-        return e.failure_type.exit_code
+        return commands.sync(store, collector, until, args.dry_run)
     except ScrobblerError as e:
         log_error(str(e))
         return e.failure_type.exit_code
-    except KeyboardInterrupt:
-        log_warning("Interrupted by user")
-        return 130
     except Exception as e:
         log_error(f"Unexpected error: {e}")
         return FailureType.UNKNOWN.exit_code
